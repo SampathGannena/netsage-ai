@@ -191,6 +191,7 @@ The reports include full relevant-chunk ranks, per-source metrics, and
 top-five retrieval latency. `Recall@5` is the fraction of labeled relevant
 chunks found; `Hit@5` is the fraction of labeled queries with at least one
 relevant chunk in the top five. Both are reported overall and per source.
+MRR is also reported overall and per source.
 Retrieval-only queries do not require a case ID; diagnosis metrics are
 calculated only for case-linked queries. The hybrid mode uses BM25 and
 Reciprocal Rank Fusion with `k=60`. Use
@@ -200,12 +201,40 @@ The optional `--query-rewrite` flag deterministically adds deduplicated
 symptom, topology, observed-command, configuration, and failed-rule queries;
 it retains the original evidence query and fuses results with RRF. It makes no
 LLM calls, and exclusions apply to each query. Ad-hoc queries D5-D30 bypass
-case query rewriting. The dev report compares before/after ranks for D1-D4.
+case query rewriting. With `--query-rewrite`, the dev report compares
+before/after ranks for D1-D4.
 Query rewriting remains disabled by default because none of those four labeled
 chunks improved in rank; four queries are too few to prove a benefit.
 The run uses the real sentence-transformer embedder and offline `MockLLMClient`;
 diagnosis accuracy is the existing heuristic, not human-judged accuracy. The
 frozen test split is deliberately not run by this command.
+
+Cross-encoder reranking is also opt-in and requires hybrid search. To compare it
+with the hybrid baseline on dev:
+
+```powershell
+python src\evaluation\run_rag_eval.py --retriever faiss --search-mode hybrid --output outputs\retrieval_dev_hybrid.json
+python src\evaluation\run_rag_eval.py --retriever faiss --search-mode hybrid --rerank --output outputs\retrieval_dev_hybrid_rerank.json
+```
+
+The reranker is `cross-encoder/ms-marco-MiniLM-L-6-v2`. It reranks up to 30
+post-exclusion fused knowledge candidates using the same title, section, and
+content text as the embedder. The comparison report includes overall and
+per-source Recall@5, Hit@5 and MRR, every labeled chunk's rank change, mean and
+p95 retrieval latency after warm-up, reranker latency, and query/chunk pairs
+over the model input limit. Reranking stays disabled by default unless the
+dev metrics satisfy the approved relevance gates; if model loading fails, a
+visible warning is emitted and hybrid retrieval continues. The production
+orchestrator can opt in with `--rerank` and `--retrieval-mode hybrid`.
+
+Current FAISS dev comparison: hybrid scored Recall@5 0.9118, Hit@5 0.9667,
+MRR 0.8456; reranked hybrid scored 0.8235, 0.8667, and 0.7639. Three labeled
+chunks fell out of the top five, so reranking remains off by default. It
+processed 900 query/chunk pairs, with none exceeding the 512-token input limit.
+Warm mean/p95 retrieval latency was 25.17/40.51 ms for hybrid and
+2487.77/3439.18 ms for reranked hybrid. The generated detailed dev reports are
+`outputs\phase4_hybrid_dev.json` and
+`outputs\phase4_hybrid_rerank_dev.json`; the frozen split was not evaluated.
 
 ---
 

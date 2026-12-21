@@ -1,8 +1,9 @@
 """Relevance metrics for labeled, held-out RAG retrieval queries."""
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from .models import RetrievalResult
 from .retriever import CaseRetriever
 
 
@@ -20,6 +21,9 @@ def evaluate_retrieval(
     retriever: CaseRetriever,
     queries: List[RetrievalEvaluationQuery],
     k: int = 5,
+    retrieve_fn: Optional[
+        Callable[[str, int, float, Optional[Set[str]]], RetrievalResult]
+    ] = None,
 ) -> Dict[str, Any]:
     """Calculate chunk-level Recall@k, query-level Hit@k, and MRR."""
     if k < 1:
@@ -35,9 +39,10 @@ def evaluate_retrieval(
     source_by_chunk_id = {
         chunk.chunk_id: chunk.source_path for chunk in retriever.knowledge_chunks
     }
+    retrieve = retrieve_fn or retriever.retrieve
 
     for query in queries:
-        result = retriever.retrieve(
+        result = retrieve(
             query.query_text,
             k=k,
             threshold=0.0,
@@ -137,6 +142,7 @@ def _summarize_records(
             else 0.0
         ),
         "mean_query_recall_at_k": _mean([record[0] for record in records]),
+        "mrr": _mean([record[1] for record in records]),
         "queries_evaluated": float(len(records)),
         "labeled_chunk_count": float(relevant_count),
         "found_chunk_count": float(found_count),

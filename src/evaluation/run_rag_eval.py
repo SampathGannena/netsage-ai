@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import statistics
 import sys
 import time
@@ -19,8 +20,9 @@ from evaluation.evaluator import Evaluator
 from rag.embedder import get_embedder
 from rag.evaluation import RetrievalEvaluationQuery, evaluate_retrieval
 from rag.ingest import CaseIngestor
-from rag.integration import RAGIntegration
+from rag.integration import RAGIntegration, RERANK_CANDIDATE_POOL_SIZE
 from rag.knowledge import KnowledgeIngestor
+from rag.reranker import RERANKER_MODEL_NAME
 from rag.retriever import CaseRetriever
 from rules.rule_engine import RuleContext, RuleEngine
 
@@ -30,6 +32,7 @@ def run_dev_evaluation(
     use_faiss: Optional[bool] = None,
     search_mode: str = "vector",
     query_rewrite: bool = False,
+    rerank: bool = False,
 ) -> Dict[str, Any]:
     dataset_path = PROJECT_ROOT / "data" / "retrieval_eval.json"
     dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
@@ -51,7 +54,16 @@ def run_dev_evaluation(
         search_mode=search_mode,
     )
     index_build_ms = (time.perf_counter() - index_started) * 1000
-    integration = RAGIntegration(retriever, query_rewrite=query_rewrite)
+    integration = RAGIntegration(
+        retriever,
+        query_rewrite=query_rewrite,
+        rerank=rerank,
+    )
+    baseline_integration = (
+        RAGIntegration(retriever) if integration.rerank_enabled else None
+    )
+    embedder.embed_text("network troubleshooting warm-up")
+    integration.warm_up()
 
     retrieval_queries = [
         RetrievalEvaluationQuery(
@@ -63,10 +75,31 @@ def run_dev_evaluation(
         )
         for item in dev_queries
     ]
-    retrieval_metrics = evaluate_retrieval(retriever, retrieval_queries, k=5)
+    retrieval_metrics = evaluate_retrieval(
+        retriever,
+        retrieval_queries,
+        k=5,
+        retrieve_fn=integration.retrieve_ad_hoc,
+    )
+    baseline_retrieval_metrics = (
+        evaluate_retrieval(
+            retriever,
+            retrieval_queries,
+            k=5,
+            retrieve_fn=baseline_integration.retrieve_ad_hoc,
+        )
+        if baseline_integration is not None
+        else None
+    )
     chunk_by_id = {chunk.chunk_id: chunk for chunk in knowledge_chunks}
     first_relevant_ranks = []
     retrieval_latencies_ms = []
+    baseline_retrieval_latencies_ms = []
+    rerank_latencies_ms = []
+    rerank_pair_counts = []
+    rerank_over_limit_pair_counts = []
+    labeled_rank_changes = []
+    labeled_chunks_fallen_out_of_top_5 = []
     for item in dev_queries:
         exclude_ids = (
             {item["case_id"]} if item.get("case_id") is not None else set()
@@ -78,6 +111,11 @@ def run_dev_evaluation(
             exclude_ids=exclude_ids,
         )
         retrieval_latencies_ms.append(top_k_result.search_time_ms)
+        rerank_latencies_ms.append(integration.last_rerank_latency_ms)
+        rerank_pair_counts.append(integration.last_rerank_pair_count)
+        rerank_over_limit_pair_counts.append(
+            integration.last_rerank_over_limit_pair_count
+        )
         top_k_ids = [
             match.chunk.chunk_id for match in top_k_result.retrieved_knowledge
         ]
@@ -95,6 +133,67 @@ def run_dev_evaluation(
             match.chunk.chunk_id: rank
             for rank, match in enumerate(full_result.retrieved_knowledge, start=1)
         }
+        if baseline_integration is not None:
+            baseline_top_result = baseline_integration.retrieve_ad_hoc(
+                item["query_text"],
+                k=5,
+                threshold=0.0,
+                exclude_ids=exclude_ids,
+            )
+            baseline_retrieval_latencies_ms.append(
+                baseline_top_result.search_time_ms
+            )
+            baseline_full_result = baseline_integration.retrieve_ad_hoc(
+                item["query_text"],
+                k=len(knowledge_chunks),
+                threshold=0.0,
+                exclude_ids=exclude_ids,
+            )
+            baseline_full_rank_by_id = {
+                match.chunk.chunk_id: rank
+                for rank, match in enumerate(
+                    baseline_full_result.retrieved_knowledge,
+                    start=1,
+                )
+            }
+            baseline_top_rank_by_id = {
+                match.chunk.chunk_id: rank
+                for rank, match in enumerate(
+                    baseline_top_result.retrieved_knowledge,
+                    start=1,
+                )
+            }
+            for chunk_id in item["relevant_chunk_ids"]:
+                baseline_rank = baseline_full_rank_by_id.get(chunk_id)
+                reranked_rank = full_rank_by_id.get(chunk_id)
+                labeled_rank_changes.append(
+                    {
+                        "query_id": item["query_id"],
+                        "chunk_id": chunk_id,
+                        "source": chunk_by_id[chunk_id].source_path,
+                        "hybrid_rank": baseline_rank,
+                        "reranked_rank": reranked_rank,
+                        "rank_delta": (
+                            reranked_rank - baseline_rank
+                            if baseline_rank is not None
+                            and reranked_rank is not None
+                            else None
+                        ),
+                        "hybrid_rank_at_5": baseline_top_rank_by_id.get(chunk_id),
+                        "reranked_rank_at_5": top_k_rank_by_id.get(chunk_id),
+                    }
+                )
+                if (
+                    baseline_top_rank_by_id.get(chunk_id) is not None
+                    and top_k_rank_by_id.get(chunk_id) is None
+                ):
+                    labeled_chunks_fallen_out_of_top_5.append(
+                        {
+                            "query_id": item["query_id"],
+                            "chunk_id": chunk_id,
+                            "source": chunk_by_id[chunk_id].source_path,
+                        }
+                    )
         relevant_chunk_ranks = [
             {
                 "chunk_id": chunk_id,
@@ -152,12 +251,16 @@ def run_dev_evaluation(
     diagnoser = StructuredDiagnoser(llm_client=MockLLMClient())
     rule_engine = RuleEngine()
     evaluator = Evaluator()
-    query_rewrite_comparison = _evaluate_case_query_rewrite(
-        dev_queries,
-        cases_by_id,
-        knowledge_chunks,
-        retriever,
-        rule_engine,
+    query_rewrite_comparison = (
+        _evaluate_case_query_rewrite(
+            dev_queries,
+            cases_by_id,
+            knowledge_chunks,
+            retriever,
+            rule_engine,
+        )
+        if query_rewrite
+        else []
     )
     latencies_ms: List[float] = []
     diagnosis_results = []
@@ -194,6 +297,109 @@ def run_dev_evaluation(
         "retriever_type": retriever.get_stats()["retriever_type"],
         "search_mode": search_mode,
         "query_rewrite_enabled": query_rewrite,
+        "rerank_requested": rerank,
+        "rerank_enabled": integration.rerank_enabled,
+        "reranker_model": (
+            RERANKER_MODEL_NAME if integration.rerank_enabled else None
+        ),
+        "reranker_max_input_length": (
+            integration.reranker.max_length if integration.rerank_enabled else None
+        ),
+        "rerank_candidate_pool_size": (
+            RERANK_CANDIDATE_POOL_SIZE if integration.rerank_enabled else None
+        ),
+        "rerank_query_chunk_pair_count": (
+            sum(rerank_pair_counts) if integration.rerank_enabled else None
+        ),
+        "rerank_over_input_limit_pair_count": (
+            sum(rerank_over_limit_pair_counts)
+            if integration.rerank_enabled
+            else None
+        ),
+        "rerank_pairs_by_query": (
+            [
+                {
+                    "query_id": item["query_id"],
+                    "pair_count": pair_count,
+                    "over_input_limit_pair_count": over_limit_count,
+                }
+                for item, pair_count, over_limit_count in zip(
+                    dev_queries,
+                    rerank_pair_counts,
+                    rerank_over_limit_pair_counts,
+                )
+            ]
+            if integration.rerank_enabled
+            else []
+        ),
+        "rerank_comparison": (
+            {
+                "baseline": {
+                    "knowledge_recall_at_5": baseline_retrieval_metrics[
+                        "knowledge_recall_at_k"
+                    ],
+                    "knowledge_hit_at_5": baseline_retrieval_metrics[
+                        "knowledge_hit_at_k"
+                    ],
+                    "knowledge_mrr": baseline_retrieval_metrics[
+                        "knowledge_mrr"
+                    ],
+                    "knowledge_per_source_at_5": baseline_retrieval_metrics[
+                        "knowledge_per_source"
+                    ],
+                    "mean_retrieval_latency_ms": statistics.mean(
+                        baseline_retrieval_latencies_ms
+                    ),
+                    "p95_retrieval_latency_ms": _nearest_rank_percentile(
+                        baseline_retrieval_latencies_ms,
+                        95,
+                    ),
+                },
+                "reranked": {
+                    "knowledge_recall_at_5": retrieval_metrics[
+                        "knowledge_recall_at_k"
+                    ],
+                    "knowledge_hit_at_5": retrieval_metrics[
+                        "knowledge_hit_at_k"
+                    ],
+                    "knowledge_mrr": retrieval_metrics["knowledge_mrr"],
+                    "knowledge_per_source_at_5": retrieval_metrics[
+                        "knowledge_per_source"
+                    ],
+                    "mean_retrieval_latency_ms": statistics.mean(
+                        retrieval_latencies_ms
+                    ),
+                    "p95_retrieval_latency_ms": _nearest_rank_percentile(
+                        retrieval_latencies_ms,
+                        95,
+                    ),
+                    "mean_reranker_latency_ms": statistics.mean(
+                        rerank_latencies_ms
+                    ),
+                    "p95_reranker_latency_ms": _nearest_rank_percentile(
+                        rerank_latencies_ms,
+                        95,
+                    ),
+                },
+                "mean_retrieval_latency_cost_ms": (
+                    statistics.mean(retrieval_latencies_ms)
+                    - statistics.mean(baseline_retrieval_latencies_ms)
+                ),
+                "p95_retrieval_latency_cost_ms": (
+                    _nearest_rank_percentile(retrieval_latencies_ms, 95)
+                    - _nearest_rank_percentile(
+                        baseline_retrieval_latencies_ms,
+                        95,
+                    )
+                ),
+                "labeled_chunk_rank_changes": labeled_rank_changes,
+                "labeled_chunks_fallen_out_of_top_5": (
+                    labeled_chunks_fallen_out_of_top_5
+                ),
+            }
+            if baseline_retrieval_metrics is not None
+            else None
+        ),
         "query_rewrite_method": "Deterministic evidence extraction; no LLM calls.",
         "query_count": len(dev_queries),
         "diagnosis_query_count": len(diagnosis_queries),
@@ -237,9 +443,28 @@ def run_dev_evaluation(
         "index_build_ms": index_build_ms,
         "mean_retrieval_latency_ms": statistics.mean(retrieval_latencies_ms),
         "median_retrieval_latency_ms": statistics.median(retrieval_latencies_ms),
+        "p95_retrieval_latency_ms": _nearest_rank_percentile(
+            retrieval_latencies_ms,
+            95,
+        ),
+        "retrieval_latency_warmup": (
+            "The embedder and, when enabled, cross-encoder were warmed before "
+            "the per-query latency sample."
+        ),
+        "p95_method": "Nearest-rank percentile.",
         "per_query_retrieval_ms": [
-            {"query_id": item["query_id"], "latency_ms": latency}
-            for item, latency in zip(dev_queries, retrieval_latencies_ms)
+            {
+                "query_id": item["query_id"],
+                "latency_ms": latency,
+                "reranker_latency_ms": (
+                    rerank_latencies_ms[index]
+                    if integration.rerank_enabled
+                    else None
+                ),
+            }
+            for index, (item, latency) in enumerate(
+                zip(dev_queries, retrieval_latencies_ms)
+            )
         ],
         "mean_query_to_mock_diagnosis_ms": (
             statistics.mean(latencies_ms) if latencies_ms else None
@@ -264,6 +489,17 @@ def run_dev_evaluation(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
+
+
+def _nearest_rank_percentile(
+    values: List[float],
+    percentile: int,
+) -> Optional[float]:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, math.ceil(percentile / 100 * len(ordered)))
+    return ordered[rank - 1]
 
 
 def _evaluate_case_query_rewrite(
@@ -387,12 +623,20 @@ def main() -> None:
         action="store_true",
         help="Use focused case queries in diagnosis evaluation",
     )
+    parser.add_argument(
+        "--rerank",
+        action="store_true",
+        help="Rerank the top 30 fused hybrid knowledge candidates",
+    )
     args = parser.parse_args()
+    if args.rerank and args.search_mode != "hybrid":
+        parser.error("--rerank requires --search-mode hybrid")
     report = run_dev_evaluation(
         Path(args.output),
         use_faiss=args.retriever == "faiss",
         search_mode=args.search_mode,
         query_rewrite=args.query_rewrite,
+        rerank=args.rerank,
     )
     print(json.dumps(report, indent=2))
 

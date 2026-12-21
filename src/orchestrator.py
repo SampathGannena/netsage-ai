@@ -82,6 +82,11 @@ def main():
         help="Retrieve with focused evidence and rule-failure queries",
     )
     parser.add_argument(
+        "--rerank",
+        action="store_true",
+        help="Rerank fused hybrid knowledge candidates with a cross-encoder",
+    )
+    parser.add_argument(
         "--mock-embedder",
         action="store_true",
         help="Use deterministic lexical test embeddings instead of the real model",
@@ -94,6 +99,8 @@ def main():
     parser.add_argument("--use-openai", action="store_true", help="Use OpenAI LLM client instead of mock (requires OPENAI_API_KEY)")
     parser.add_argument("--auto-accept", action="store_true", help="Automatically accept AI diagnoses (non-interactive)")
     args = parser.parse_args()
+    if args.rerank and args.retrieval_mode != "hybrid":
+        parser.error("--rerank requires --retrieval-mode hybrid")
 
     from rag.ingest import CaseIngestor
     from rag.knowledge import KnowledgeIngestor
@@ -139,6 +146,7 @@ def main():
     rag_integration = RAGIntegration(
         retriever,
         query_rewrite=args.query_rewrite,
+        rerank=args.rerank,
     )
 
     # Prepare shared components

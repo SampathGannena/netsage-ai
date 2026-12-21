@@ -5,12 +5,18 @@ This module integrates Phase 3 (Python Rule Checker) with Phase 4 (RAG Knowledge
 allowing rule results to inform similarity search and retrieval.
 """
 
-from typing import List, Dict, Any, Optional, Set
+import time
+import warnings
+from typing import List, Dict, Any, Optional, Set, Sequence
 
-from .models import CaseData, RetrievalResult
+from .models import CaseData, RetrievedKnowledge, RetrievalResult
 from .retriever import CaseRetriever
+from .reranker import CrossEncoderReranker, Reranker
 
 from rules.models import AllRulesResult, RuleCheckStatus
+
+
+RERANK_CANDIDATE_POOL_SIZE = 30
 
 
 class RAGIntegration:
@@ -20,6 +26,8 @@ class RAGIntegration:
         self,
         retriever: CaseRetriever,
         query_rewrite: bool = False,
+        rerank: bool = False,
+        reranker: Optional[Reranker] = None,
     ):
         """
         Initialize integration.
@@ -27,9 +35,31 @@ class RAGIntegration:
         Args:
             retriever: CaseRetriever instance
             query_rewrite: Retrieve with focused evidence and rule-failure queries.
+            rerank: Rerank hybrid candidates with the cross-encoder.
         """
         self.retriever = retriever
         self.query_rewrite = query_rewrite
+        self.rerank_requested = rerank
+        self.rerank_enabled = False
+        self.reranker: Optional[Reranker] = None
+        self.last_rerank_pair_count = 0
+        self.last_rerank_over_limit_pair_count = 0
+        self.last_rerank_latency_ms = 0.0
+        if rerank:
+            if retriever.search_mode != "hybrid":
+                raise ValueError("Cross-encoder reranking requires hybrid search")
+            try:
+                self.reranker = reranker or CrossEncoderReranker()
+            except Exception as exc:
+                warnings.warn(
+                    "Could not load cross-encoder model "
+                    f"{CrossEncoderReranker.model_name}: {type(exc).__name__}; "
+                    "falling back to hybrid retrieval.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            else:
+                self.rerank_enabled = True
     
     def build_query_from_rules(self, rule_results: AllRulesResult) -> str:
         """
@@ -97,14 +127,11 @@ class RAGIntegration:
                 for result in rule_results.results
                 if result.status == RuleCheckStatus.FAIL
             ]
-            return self.retriever.retrieve_many(
-                self._deduplicate_queries([query, *focused_queries]),
-                k=k,
-                threshold=threshold,
-                exclude_ids=exclude_ids or None,
-            )
-        return self.retriever.retrieve(
-            query,
+            queries = self._deduplicate_queries([query, *focused_queries])
+        else:
+            queries = [query]
+        return self._retrieve_for_queries(
+            queries,
             k=k,
             threshold=threshold,
             exclude_ids=exclude_ids or None,
@@ -121,15 +148,8 @@ class RAGIntegration:
         """Retrieve with observed case evidence and failed-rule signals."""
         queries = self.build_queries_for_case(case, rule_results)
         exclude_ids = self._exclusion_ids(case, lab_ids)
-        if self.query_rewrite:
-            return self.retriever.retrieve_many(
-                queries,
-                k=k,
-                threshold=threshold,
-                exclude_ids=exclude_ids,
-            )
-        return self.retriever.retrieve(
-            queries[0],
+        return self._retrieve_for_queries(
+            queries,
             k=k,
             threshold=threshold,
             exclude_ids=exclude_ids,
@@ -185,12 +205,108 @@ class RAGIntegration:
         exclude_ids: Optional[Set[str]] = None,
     ) -> RetrievalResult:
         """Retrieve an ad-hoc query unchanged, without case query rewriting."""
-        return self.retriever.retrieve(
-            query_text,
+        return self._retrieve_for_queries(
+            [query_text],
             k=k,
             threshold=threshold,
             exclude_ids=exclude_ids,
         )
+
+    def warm_up(self) -> None:
+        """Warm the configured cross-encoder before latency measurement."""
+        if self.rerank_enabled and self.reranker is not None:
+            self.reranker.warm_up()
+
+    def _retrieve_for_queries(
+        self,
+        queries: Sequence[str],
+        k: int,
+        threshold: float,
+        exclude_ids: Optional[Set[str]],
+    ) -> RetrievalResult:
+        self.last_rerank_pair_count = 0
+        self.last_rerank_over_limit_pair_count = 0
+        self.last_rerank_latency_ms = 0.0
+        if not self.rerank_enabled:
+            if len(queries) == 1:
+                return self.retriever.retrieve(
+                    queries[0],
+                    k=k,
+                    threshold=threshold,
+                    exclude_ids=exclude_ids,
+                )
+            return self.retriever.retrieve_many(
+                queries,
+                k=k,
+                threshold=threshold,
+                exclude_ids=exclude_ids,
+            )
+
+        started = time.perf_counter()
+        candidate_limit = max(k, RERANK_CANDIDATE_POOL_SIZE)
+        if len(queries) == 1:
+            result = self.retriever.retrieve(
+                queries[0],
+                k=candidate_limit,
+                threshold=threshold,
+                exclude_ids=exclude_ids,
+            )
+        else:
+            result = self.retriever.retrieve_many(
+                queries,
+                k=candidate_limit,
+                threshold=threshold,
+                exclude_ids=exclude_ids,
+            )
+
+        pool_size = min(
+            RERANK_CANDIDATE_POOL_SIZE,
+            len(result.retrieved_knowledge),
+        )
+        candidates = result.retrieved_knowledge[:pool_size]
+        passages = [
+            f"{item.chunk.title}\n{item.chunk.section}\n{item.chunk.content}"
+            for item in candidates
+        ]
+        if self.reranker is None:
+            raise RuntimeError("Reranking was enabled without a loaded reranker")
+        scores, over_limit_count, rerank_latency_ms = self.reranker.score(
+            queries[0],
+            passages,
+        )
+        if len(scores) != pool_size:
+            raise ValueError("Reranker returned an unexpected number of scores")
+        ordered_indices = sorted(
+            range(pool_size),
+            key=lambda index: (-scores[index], index),
+        )
+        reranked_candidates = [
+            RetrievedKnowledge(
+                candidates[index].chunk,
+                scores[index],
+                rank,
+            )
+            for rank, index in enumerate(ordered_indices, start=1)
+        ]
+        remaining_candidates = [
+            RetrievedKnowledge(item.chunk, item.similarity_score, rank)
+            for rank, item in enumerate(
+                result.retrieved_knowledge[pool_size:],
+                start=pool_size + 1,
+            )
+        ]
+        result.retrieved_cases = result.retrieved_cases[:k]
+        result.retrieved_knowledge = (
+            reranked_candidates + remaining_candidates
+        )[:k]
+        result.total_retrieved = (
+            len(result.retrieved_cases) + len(result.retrieved_knowledge)
+        )
+        result.search_time_ms = (time.perf_counter() - started) * 1000
+        self.last_rerank_pair_count = pool_size
+        self.last_rerank_over_limit_pair_count = over_limit_count
+        self.last_rerank_latency_ms = rerank_latency_ms
+        return result
 
     @staticmethod
     def _exclusion_ids(

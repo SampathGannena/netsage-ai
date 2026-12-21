@@ -1,5 +1,6 @@
 import json
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ from rag.knowledge import KnowledgeIngestor
 from rag.models import CaseData, KnowledgeChunk, RetrievedKnowledge, RetrievalResult
 from rag.bm25 import tokenize_network_text
 from rag.retriever import CaseRetriever
+from rag.reranker import CrossEncoderReranker
 from rules.models import AllRulesResult, RuleCheckStatus, RuleResult
 
 
@@ -559,6 +561,144 @@ def test_all_retrieval_modes_exclude_active_case_and_lab_before_top_k():
             assert result.retrieved_knowledge[0].chunk.chunk_id == "remaining-guide"
 
 
+def test_reranker_receives_only_exclusion_filtered_hybrid_pool():
+    current = make_case("C001", "VLAN access port issue", "Wrong access VLAN")
+    chunks = [
+        KnowledgeChunk(
+            chunk_id="active-case-chunk",
+            source_path="case.md",
+            title="Active case",
+            section="VLAN",
+            content="Must not reach the cross encoder",
+            case_id="C001",
+        ),
+        KnowledgeChunk(
+            chunk_id="active-lab-chunk",
+            source_path="lab.md",
+            title="Active lab",
+            section="VLAN",
+            content="Must not reach the cross encoder",
+            case_id="LAB-001",
+        ),
+    ]
+    chunks.extend(
+        KnowledgeChunk(
+            chunk_id=f"guide-{index}",
+            source_path="guide.md",
+            title=f"Guide {index}",
+            section="VLAN",
+            content=f"Networking verification command {index}",
+        )
+        for index in range(35)
+    )
+    rules = AllRulesResult(
+        case_id=current.case_id,
+        total_rules=0,
+        passed=0,
+        failed=0,
+        unknown=0,
+        results=[],
+    )
+
+    class SpyReranker:
+        max_length = 128
+
+        def __init__(self):
+            self.query_text = None
+            self.passages = []
+
+        def score(self, query_text, passages):
+            self.query_text = query_text
+            self.passages = list(passages)
+            return [float(index) for index in range(len(passages))], 0, 1.0
+
+        def warm_up(self):
+            pass
+
+    for use_faiss in (False, True):
+        retriever = CaseRetriever(
+            MockEmbedder(),
+            [current],
+            chunks,
+            use_faiss=use_faiss,
+            search_mode="hybrid",
+        )
+        reranker = SpyReranker()
+        integration = RAGIntegration(
+            retriever,
+            rerank=True,
+            reranker=reranker,
+        )
+        result = integration.retrieve_for_case(
+            current,
+            rules,
+            k=5,
+            lab_ids={"LAB-001"},
+        )
+
+        assert integration.rerank_enabled
+        assert reranker.query_text == current.to_embedding_text()
+        assert len(reranker.passages) == 30
+        assert any(
+            passage.startswith("Guide ")
+            and "\nVLAN\nNetworking verification command " in passage
+            for passage in reranker.passages
+        )
+        assert all(
+            "Must not reach the cross encoder" not in passage
+            for passage in reranker.passages
+        )
+        assert all(
+            match.chunk.case_id not in {"C001", "LAB-001"}
+            for match in result.retrieved_knowledge
+        )
+
+
+def test_cross_encoder_reports_pairs_over_maximum_input_length():
+    class Tokenizer:
+        model_max_length = 128
+
+        def __call__(self, query, passage, **kwargs):
+            token_count = len(query.split()) + len(passage.split())
+            return {"input_ids": list(range(token_count))}
+
+    class Model:
+        max_length = 4
+        tokenizer = Tokenizer()
+
+        def predict(self, pairs, **kwargs):
+            return np.zeros(len(pairs))
+
+    reranker = CrossEncoderReranker(model=Model())
+    scores, over_limit_count, _ = reranker.score(
+        "short query",
+        ["short passage", "a passage with several more tokens"],
+    )
+
+    assert len(scores) == 2
+    assert over_limit_count == 1
+
+
+def test_reranker_load_failure_warns_and_falls_back_to_hybrid(monkeypatch):
+    def fail_loading(self, model=None):
+        raise OSError("model unavailable")
+
+    monkeypatch.setattr(CrossEncoderReranker, "__init__", fail_loading)
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        knowledge_chunks=[],
+        use_faiss=False,
+        search_mode="hybrid",
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        integration = RAGIntegration(retriever, rerank=True)
+
+    assert not integration.rerank_enabled
+    assert integration.reranker is None
+    assert any("falling back to hybrid" in str(item.message) for item in caught)
+
+
 def test_diagnosis_request_accepts_symptom_without_topology_or_cli_output():
     request = DiagnosisRequest(
         symptom="Users cannot reach the server",
@@ -732,6 +872,7 @@ def test_retrieval_evaluator_separates_chunk_recall_from_query_hit_rate():
     source_metrics = metrics["knowledge_per_source"]["guide.md"]
     assert np.isclose(source_metrics["recall_at_k"], 2 / 3)
     assert source_metrics["hit_at_k"] == 1.0
+    assert source_metrics["mrr"] == 1.0
     assert source_metrics["labeled_chunk_count"] == 3.0
     assert source_metrics["found_chunk_count"] == 2.0
 
