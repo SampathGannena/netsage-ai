@@ -1,0 +1,390 @@
+# NetSage AI — AI-Assisted Cisco Network Troubleshooting
+
+## Overview
+
+**NetSage AI** is an AI-assisted troubleshooting helper for Cisco-style Packet Tracer/lab networks.
+
+The system reads:
+- Network symptoms
+- Packet Tracer/topology notes
+- Cisco `show`-command outputs
+
+It recommends:
+- Likely root cause
+- OSI layer
+- Confidence level
+- Evidence supporting the diagnosis
+- Next command to run
+- Evidence-backed fix steps
+
+**Safety-first design**: Every AI diagnosis requires human review before acceptance or implementation.
+
+---
+
+## Architecture
+
+**RAG + deterministic checks** approach:
+
+```
+User Input
+    ↓
+Python Rule Checker → Deterministic validation
+    ↓
+RAG Retriever → Similar cases + cited knowledge chunks
+    ↓
+LLM Diagnoser → Structured JSON diagnosis
+    ↓
+Evidence Reconciler → AI vs rules agreement
+    ↓
+Human Review → ACCEPT / EDIT / REJECT
+    ↓
+Dashboard → Issue tracking + statistics
+```
+
+---
+
+## Project Structure
+
+```
+netsage-ai/
+├── data/
+│   ├── cases.csv                      # 30+ troubleshooting cases
+│   └── knowledge/                     # Networking knowledge docs
+├── src/
+│   ├── rules/                         # Deterministic rule checker
+│   ├── rag/                           # Vector DB + retrieval
+│   ├── ai/                            # LLM diagnosis service
+│   ├── review/                        # Human review tracking
+│   └── evaluation/                    # Metrics + evaluation
+├── dashboard/                         # Streamlit dashboard
+├── prompts/                           # AI system prompts
+├── reviews/                           # Human-approved diagnoses
+├── outputs/                           # AI responses + logs
+├── packet_tracer/labs/                # Network lab files
+├── docs/                              # Documentation
+├── requirements.txt                   # Python dependencies
+├── .env.example                       # Environment template
+└── README.md
+```
+
+---
+
+## Phase 1 — Dataset ✅ COMPLETE
+
+**Deliverable**: `data/cases.csv` with 30+ cases
+
+**Coverage**:
+- VLAN: 4 cases
+- Gateway: 4 cases
+- DHCP: 4 cases
+- DNS: 3 cases
+- Routing: 5 cases
+- ACL: 4 cases
+- NAT: 3 cases
+- Wireless: 3 cases
+
+Each case includes:
+- Realistic symptom description
+- Network topology context
+- Cisco command output evidence
+- Expected root cause
+- OSI layer
+- Severity (Low/Medium/High/Critical)
+- Recommended diagnostic commands
+- Evidence-backed fix
+
+See [DATA_SCHEMA.md](DATA_SCHEMA.md) for details.
+
+---
+
+## Phase 2 — Rule Checker
+
+Implement 6 deterministic Python checks:
+
+1. **Duplicate IPs** — same IP on multiple devices
+2. **Wrong subnet mask** — IP/mask combination errors
+3. **Gateway mismatch** — gateway not in subnet or unreachable
+4. **Interface down** — interface administratively or physically down
+5. **Missing VLAN** — referenced VLAN does not exist
+6. **Missing route** — no route to destination network
+
+---
+
+## Phase 3 — RAG Knowledge Base
+
+At runtime, the application indexes case symptoms, topology, observed command
+and configuration evidence, plus heading-aware Markdown chunks from
+`data/knowledge/` and `packet_tracer/labs/`.
+Expected faults, fixes, and next commands are excluded from case embeddings.
+The query case and its case-specific lab chunks are excluded from retrieval.
+Normalized cosine similarity uses FAISS when installed and an exact NumPy
+search otherwise. Retrieved knowledge results retain their source path and
+section for citations. Matching `.pkt` files are attached to case and lab
+results as human-openable references; their binary contents are not parsed or
+embedded.
+
+The normal workflow uses the real sentence-transformers model. Use
+`--mock-embedder` only for offline functional checks; its deterministic lexical
+vectors are not semantic embeddings and cannot establish retrieval quality.
+
+---
+
+## Phase 4 — LLM Diagnosis
+
+Implement structured prompt that returns JSON:
+
+```json
+{
+  "root_cause": "Missing route",
+  "confidence": 0.88,
+  "osi_layer": "Layer 3",
+  "concept": "Routing",
+  "severity": "High",
+  "evidence": ["Gateway reachable", "Destination route missing"],
+  "next_command": "show ip route",
+  "fix_steps": ["Add missing route", "Verify with ping"],
+  "alternative_causes": ["ACL blocking traffic"],
+  "requires_human_review": true
+}
+```
+
+---
+
+## Phase 5 — Evidence Reconciliation
+
+Compare AI diagnosis vs rule-checker results:
+- **AGREEMENT** → high confidence
+- **PARTIAL** → review required
+- **CONFLICT** → flag for human review
+
+---
+
+## Phase 6 — Human Review Interface
+
+Dashboard displays diagnosis and supports:
+- **ACCEPT** — approve AI diagnosis
+- **EDIT** — provide correction
+- **REJECT** — dismiss diagnosis
+
+---
+
+## Phase 7 — Evaluation
+
+Calculate metrics:
+- AI accuracy vs expected faults
+- Rule-checker accuracy
+- AI vs human agreement rate
+- Breakdown by concept, severity, difficulty
+
+The approved retrieval labels are in `data/retrieval_eval.json`. Run the dev
+split only with:
+
+```powershell
+python src\evaluation\run_rag_eval.py
+```
+
+The report is written to `outputs/retrieval_baseline_dev.json`. It uses the
+real sentence-transformer embedder and the offline `MockLLMClient`; diagnosis
+accuracy is the existing heuristic, not human-judged accuracy. The frozen test
+split is deliberately not run by this command.
+
+---
+
+## Phase 8 — Dashboard
+
+Streamlit app showing:
+- Issue type distribution
+- Severity breakdown
+- Accepted/Edited/Rejected counts
+- AI vs human agreement percentage
+- Rule-check results
+
+---
+
+## Phase 9 — End-to-End Workflow
+
+Connect all components into a single flow:
+1. User submits case
+2. Rules run deterministic checks
+3. RAG retrieves context using current evidence and rule failures
+4. LLM diagnoses
+5. Human reviews
+6. Approved fix shown
+7. Verification commands provided
+8. Statistics updated
+
+---
+
+## Phase 10 — Demo
+
+Prepare 5–10 minute demo showing:
+1. Broken network lab
+2. AI diagnosis with confidence
+3. Retrieved similar cases
+4. Rule-checker evidence
+5. Human review (accept/edit/reject)
+6. Approved fix applied
+7. Verification that issue is resolved
+
+---
+
+## Installation & Setup
+
+```bash
+# Clone repository
+git clone <repo>
+cd netsage-ai
+
+# Create virtual environment
+python -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Copy environment template
+cp .env.example .env
+
+# Configure API keys and settings in .env
+# - LLM API key (OpenAI, Azure, etc.)
+# - Database path
+# - Knowledge base path
+```
+
+---
+
+## Usage
+
+### Load Case Dataset
+
+```python
+import pandas as pd
+
+cases = pd.read_csv('data/cases.csv')
+print(f"Total cases: {len(cases)}")
+print(cases[['case_id', 'symptom', 'concept', 'severity']])
+```
+
+### Run Rule Checker
+
+```python
+from src.rules.checker import RuleChecker
+
+checker = RuleChecker()
+result = checker.run(case_data)
+print(result)
+```
+
+### Retrieve Similar Cases
+
+```python
+from rag.embedder import get_embedder
+from rag.ingest import CaseIngestor
+from rag.knowledge import KnowledgeIngestor
+from rag.retriever import CaseRetriever
+
+cases = CaseIngestor.load_cases("data/cases.csv")
+documents = KnowledgeIngestor.load_project_chunks(".")
+retriever = CaseRetriever(get_embedder(), cases, knowledge_chunks=documents)
+result = retriever.retrieve("VLAN trunk does not carry VLAN 30", k=5)
+for match in result.retrieved_cases:
+    print(match.case.case_id, match.similarity_score)
+for match in result.retrieved_knowledge:
+    print(match.chunk.source_path, match.chunk.section)
+```
+
+### Get AI Diagnosis
+
+```python
+from src.ai.diagnoser import Diagnoser
+
+diagnoser = Diagnoser()
+diagnosis = diagnoser.diagnose(case_data, retrieved_context)
+print(diagnosis.json())
+```
+
+### Dashboard
+
+```bash
+streamlit run dashboard/dashboard.py
+```
+
+### Run the End-to-End Workflow
+
+```powershell
+# Real sentence-transformer embeddings (model may download on first run)
+python src/orchestrator.py --case C001
+
+# Offline smoke test; not a semantic RAG evaluation
+python src/orchestrator.py --case C001 --mock-embedder --auto-accept
+```
+
+---
+
+## Project Requirements
+
+✅ **30+ troubleshooting cases** across 8 networking concepts  
+✅ **AI prompt library** with worked examples  
+✅ **Python rule checker** for deterministic validation  
+✅ **RAG retrieval** of similar cases and Markdown knowledge chunks  
+✅ **Structured LLM diagnosis** with confidence and evidence  
+✅ **Human review interface** (Accept/Edit/Reject)  
+✅ **Responsible AI log** documenting 5+ human corrections  
+✅ **Dashboard** showing statistics and agreement metrics  
+✅ **Demo video** showing end-to-end workflow  
+
+The included dev and frozen-test queries are small, curated examples drawn
+from the demonstration corpus, not an independent generalization benchmark.
+`rag.evaluate_retrieval` reports per-corpus Recall@k and MRR when relevant case
+and chunk IDs are labeled.
+
+---
+
+## Documentation
+
+- [DATA_SCHEMA.md](DATA_SCHEMA.md) — Case dataset schema and design
+- [docs/architecture.md](docs/architecture.md) — Detailed architecture
+- [docs/demo_script.md](docs/demo_script.md) — Demo walkthrough
+- [prompts/diagnose_prompt.md](prompts/diagnose_prompt.md) — AI system prompt
+- [reviews/responsible_ai_log.csv](reviews/responsible_ai_log.csv) — AI correction log
+
+---
+
+## Key Design Principles
+
+### Safety First
+Every AI diagnosis requires human review before action. No automatic fixes.
+
+### Evidence-Driven
+All recommendations cite specific evidence from the current case.
+
+### RAG Discipline
+Retrieved cases inform but do not dictate diagnosis. Current evidence takes precedence.
+
+### Deterministic Validation
+Rule checker provides unambiguous evidence for routine checks.
+
+### Responsible AI
+Human corrections are logged and analyzed.
+
+---
+
+## Contributing
+
+- Add new cases to `data/cases.csv`
+- Expand knowledge base in `data/knowledge/`
+- Improve rule checker in `src/rules/`
+- Enhance LLM prompt in `prompts/diagnose_prompt.md`
+- Document lessons in `reviews/responsible_ai_log.csv`
+
+---
+
+## License
+
+[Your License Here]
+
+---
+
+## Contact
+
+[Your Contact Here]

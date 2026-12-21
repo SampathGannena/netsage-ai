@@ -1,0 +1,405 @@
+import sys
+from pathlib import Path
+
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
+
+from ai.models import DiagnosisRequest
+from ai.diagnoser import MockLLMClient, StructuredDiagnoser
+from rag.embedder import MockEmbedder
+from rag.evaluation import RetrievalEvaluationQuery, evaluate_retrieval
+from rag.ingest import CaseIngestor
+from rag.integration import RAGIntegration
+from rag.knowledge import KnowledgeIngestor
+from rag.models import CaseData, KnowledgeChunk
+from rag.retriever import CaseRetriever
+from rules.models import AllRulesResult, RuleCheckStatus, RuleResult
+
+
+def make_case(case_id, symptom, expected_fault):
+    return CaseData(
+        case_id=case_id,
+        symptom=symptom,
+        topology_note="Switch to router",
+        show_outputs="Observed interface and VLAN output",
+        expected_fault=expected_fault,
+        osi_layer="Layer 2",
+        concept="VLAN",
+        severity="High",
+        expected_next_command="show vlan brief",
+        expected_fix="Correct the VLAN membership",
+    )
+
+
+def test_real_cases_csv_accepts_additional_columns():
+    cases = CaseIngestor.load_cases(str(PROJECT_ROOT / "data" / "cases.csv"))
+
+    assert len(cases) == 30
+    assert cases[0].case_id == "C001"
+    assert cases[0].config_snippet
+    assert cases[0].config_snippet in cases[0].to_embedding_text()
+    assert cases[0].related_artifacts == [
+        "data/knowledge/C001_VLAN_fault.pkt"
+    ]
+
+
+def test_embedding_text_excludes_answer_labels_and_mock_vectors_are_stable():
+    first = make_case("C001", "VLAN port cannot reach gateway", "Wrong access VLAN")
+    second = make_case("C002", "VLAN port cannot reach gateway", "Missing route")
+    embedder = MockEmbedder()
+
+    assert "Wrong access VLAN" not in first.to_embedding_text()
+    assert np.array_equal(embedder.embed_case(first), embedder.embed_case(second))
+    assert np.array_equal(
+        embedder.embed_text("VLAN port cannot reach gateway"),
+        MockEmbedder().embed_text("VLAN port cannot reach gateway"),
+    )
+
+
+def test_retrieval_ranks_matching_case_and_excludes_query_case():
+    target = make_case("C001", "VLAN trunk allowed list omits VLAN 30", "Missing VLAN")
+    unrelated = make_case("C002", "DHCP relay does not reach server", "Missing helper address")
+    related = make_case("C003", "Trunk VLAN not allowed between switches", "Allowed VLAN missing")
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        [target, unrelated, related],
+        use_faiss=False,
+    )
+
+    results = retriever.retrieve(
+        "VLAN trunk allowed list missing VLAN",
+        k=2,
+        threshold=0.0,
+    )
+    leave_one_out = retriever.retrieve_by_case_id("C001", k=2)
+
+    assert results.retrieved_cases[0].case.case_id in {"C001", "C003"}
+    assert all(result.case.case_id != "C001" for result in leave_one_out.retrieved_cases)
+    assert "Missing VLAN" not in leave_one_out.query_text
+
+
+def test_rules_only_retrieval_excludes_active_case_and_lab_before_top_k():
+    current = make_case("C001", "VLAN access port issue", "Wrong access VLAN")
+    other = make_case("C002", "VLAN trunk issue", "Missing allowed VLAN")
+    lab_chunk = KnowledgeChunk(
+        chunk_id="active-lab",
+        source_path="packet_tracer/labs/LAB-001.md",
+        title="Active Lab",
+        section="VLAN",
+        content="Failed VLAN rule evidence about an access VLAN mismatch",
+        case_id="LAB-001",
+    )
+    case_lab_chunk = KnowledgeChunk(
+        chunk_id="case-lab",
+        source_path="packet_tracer/labs/C001.md",
+        title="Current Case Lab",
+        section="VLAN",
+        content="Current C001 case VLAN evidence",
+        case_id="C001",
+    )
+    general_chunk = KnowledgeChunk(
+        chunk_id="general-guide",
+        source_path="vlan_guide.md",
+        title="VLAN Guide",
+        section="General",
+        content="General VLAN troubleshooting checks and verification commands",
+    )
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        [current, other],
+        [lab_chunk, case_lab_chunk, general_chunk],
+        use_faiss=False,
+    )
+    rules = AllRulesResult(
+        case_id=current.case_id,
+        total_rules=1,
+        passed=0,
+        failed=1,
+        unknown=0,
+        results=[
+            RuleResult(
+                rule_name="missing_vlan_check",
+                status=RuleCheckStatus.FAIL,
+                evidence="VLAN access VLAN mismatch observed",
+            )
+        ],
+    )
+    integration = RAGIntegration(retriever)
+
+    result = integration.retrieve_similar_to_rules(
+        rules,
+        k=1,
+        active_case=current,
+        lab_ids={"LAB-001"},
+    )
+    context = integration.get_recommendation_context(
+        rules,
+        k=1,
+        active_case=current,
+        lab_ids={"LAB-001"},
+    )
+    backward_compatible_result = integration.retrieve_similar_to_rules(rules, k=3)
+
+    assert result.retrieved_cases
+    assert result.retrieved_cases[0].case.case_id == "C002"
+    assert result.retrieved_knowledge
+    assert result.retrieved_knowledge[0].chunk.chunk_id == "general-guide"
+    assert all(item.case.case_id != "C001" for item in result.retrieved_cases)
+    assert all(
+        item.chunk.case_id != "LAB-001"
+        for item in result.retrieved_knowledge
+    )
+    assert all(
+        item["chunk"]["case_id"] != "LAB-001"
+        for item in context["knowledge_sources"]
+    )
+    assert all(
+        item.case.case_id != "C001"
+        for item in backward_compatible_result.retrieved_cases
+    )
+    assert all(
+        item.chunk.case_id != "C001"
+        for item in backward_compatible_result.retrieved_knowledge
+    )
+
+
+def test_markdown_chunks_are_bounded_and_retrieval_preserves_citations():
+    source = KnowledgeChunk(
+        chunk_id="abc123",
+        source_path="vlan_guide.md",
+        title="VLAN Guide",
+        section="Trunk Ports",
+        content="Verify the allowed VLAN list on both trunk endpoints.",
+    )
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        knowledge_chunks=[source],
+        use_faiss=False,
+    )
+
+    result = retriever.retrieve("check trunk allowed VLAN list", k=1)
+    serialized = result.to_dict()["knowledge_results"][0]["chunk"]
+
+    assert serialized["source_path"] == "vlan_guide.md"
+    assert serialized["section"] == "Trunk Ports"
+
+
+def test_markdown_ingestion_splits_long_sections_and_keeps_source():
+    chunks = KnowledgeIngestor.load_chunks(
+        str(PROJECT_ROOT / "data" / "knowledge"),
+        max_chars=500,
+    )
+
+    assert chunks
+    assert all(len(chunk.content) <= 500 for chunk in chunks)
+    assert {chunk.source_path for chunk in chunks} >= {
+        "dhcp_troubleshooting.md",
+        "vlan_configuration.md",
+    }
+
+
+def test_project_ingestion_includes_labs_and_links_packet_tracer_artifacts():
+    chunks = KnowledgeIngestor.load_project_chunks(str(PROJECT_ROOT))
+    lab_chunks = [
+        chunk
+        for chunk in chunks
+        if chunk.source_path.startswith("packet_tracer/labs/")
+    ]
+    c001_chunks = [
+        chunk for chunk in lab_chunks if "C001" in chunk.source_path
+    ]
+
+    assert lab_chunks
+    assert c001_chunks
+    assert all(
+        "data/knowledge/C001_VLAN_fault.pkt" in chunk.related_artifacts
+        for chunk in c001_chunks
+    )
+    assert all(chunk.case_id == "C001" for chunk in c001_chunks)
+    assert all(len(chunk.content) <= 1200 for chunk in chunks)
+
+
+def test_vlan_lab_search_returns_the_matching_packet_tracer_guide():
+    chunks = KnowledgeIngestor.load_project_chunks(str(PROJECT_ROOT))
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        knowledge_chunks=chunks,
+        use_faiss=False,
+    )
+
+    result = retriever.retrieve(
+        "C001 VLAN access port is in default VLAN 1 instead of VLAN 10",
+        k=5,
+    )
+
+    assert result.retrieved_knowledge
+    assert result.retrieved_knowledge[0].chunk.source_path == (
+        "packet_tracer/labs/C001_VLAN_Access_Port_Mismatch.md"
+    )
+    assert "data/knowledge/C001_VLAN_fault.pkt" in (
+        result.retrieved_knowledge[0].chunk.related_artifacts
+    )
+    assert "Packet Tracer artifacts (not parsed)" in str(result)
+
+    leave_one_out = retriever.retrieve(
+        "C001 VLAN access port is in default VLAN 1 instead of VLAN 10",
+        k=20,
+        exclude_ids={"C001"},
+    )
+    assert all(
+        item.chunk.case_id != "C001"
+        for item in leave_one_out.retrieved_knowledge
+    )
+
+
+def test_diagnosis_request_accepts_symptom_without_topology_or_cli_output():
+    request = DiagnosisRequest(
+        symptom="Users cannot reach the server",
+        topology_note="",
+        show_outputs="",
+    )
+
+    assert request.symptom
+
+
+def test_rule_aware_retrieval_and_diagnosis_prompt_include_cited_knowledge():
+    current = make_case(
+        "C001",
+        "Host in VLAN 10 cannot reach VLAN 20",
+        "Access port is assigned to the wrong VLAN",
+    )
+    guide = KnowledgeChunk(
+        chunk_id="guide-1",
+        source_path="vlan_configuration.md",
+        title="VLAN Configuration",
+        section="Access Port Not in VLAN",
+        content="Check switchport access VLAN membership: ```show vlan brief```.",
+    )
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        [current],
+        knowledge_chunks=[guide],
+        use_faiss=False,
+    )
+    rules = AllRulesResult(
+        case_id=current.case_id,
+        total_rules=1,
+        passed=0,
+        failed=1,
+        unknown=0,
+        results=[
+            RuleResult(
+                rule_name="missing_vlan_check",
+                status=RuleCheckStatus.FAIL,
+                evidence="The access port VLAN does not match the intended VLAN.",
+            )
+        ],
+    )
+    retrieval = RAGIntegration(retriever).retrieve_for_case(current, rules)
+    diagnoser = StructuredDiagnoser(MockLLMClient())
+
+    prompt = diagnoser.build_prompt(current, retrieval, rules)
+    diagnosis = diagnoser.diagnose(current, retrieval, rules)
+
+    assert "vlan_configuration.md" in prompt
+    assert "Access Port Not in VLAN" in prompt
+    assert any("vlan_configuration.md" in item for item in diagnosis.evidence)
+    assert diagnosis.requires_human_review is True
+
+
+def test_mock_diagnoser_uses_knowledge_when_rules_are_unknown():
+    current = make_case(
+        "C001",
+        "Host on VLAN 10 cannot reach VLAN 20",
+        "Wrong access VLAN",
+    )
+    guide = KnowledgeChunk(
+        chunk_id="guide-1",
+        source_path="vlan_configuration.md",
+        title="VLAN Configuration",
+        section="Access Port Not in VLAN",
+        content="Verify the access-port VLAN using `show interfaces switchport`.",
+    )
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        [current],
+        knowledge_chunks=[guide],
+        use_faiss=False,
+    )
+    rules = AllRulesResult(
+        case_id=current.case_id,
+        total_rules=1,
+        passed=0,
+        failed=0,
+        unknown=1,
+        results=[
+            RuleResult(
+                rule_name="missing_vlan_check",
+                status=RuleCheckStatus.UNKNOWN,
+                evidence="Insufficient command output.",
+            )
+        ],
+    )
+    retrieval = RAGIntegration(retriever).retrieve_for_case(current, rules)
+
+    diagnosis = StructuredDiagnoser(MockLLMClient()).diagnose(
+        current,
+        retrieval,
+        rules,
+    )
+
+    assert diagnosis.concept == "VLAN"
+    assert diagnosis.severity == "Medium"
+    assert "retrieved guidance" in diagnosis.root_cause
+    assert any("vlan_configuration.md" in item for item in diagnosis.evidence)
+
+
+def test_retrieval_evaluator_reports_recall_and_mrr_by_corpus():
+    case = make_case("C001", "VLAN trunk allowed list is missing VLAN 30", "Missing VLAN")
+    chunk = KnowledgeChunk(
+        chunk_id="vlan-guide-chunk",
+        source_path="vlan.md",
+        title="VLAN",
+        section="Trunks",
+        content="A trunk allowed VLAN list controls which VLANs cross the link.",
+    )
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        [case],
+        knowledge_chunks=[chunk],
+        use_faiss=False,
+    )
+
+    metrics = evaluate_retrieval(
+        retriever,
+        [
+            RetrievalEvaluationQuery(
+                query_text="VLAN trunk allowed list missing VLAN",
+                relevant_case_ids={"C001"},
+                relevant_chunk_ids={"vlan-guide-chunk"},
+                exclude_case_ids=set(),
+            )
+        ],
+        k=1,
+    )
+
+    assert metrics["case_recall_at_k"] == 1.0
+    assert metrics["case_mrr"] == 1.0
+    assert metrics["knowledge_recall_at_k"] == 1.0
+    assert metrics["knowledge_mrr"] == 1.0
+
+
+def test_saved_index_round_trips_and_checks_embedding_model(tmp_path):
+    case = make_case("C001", "VLAN trunk does not allow VLAN 30", "Missing VLAN")
+    embedder = MockEmbedder()
+    retriever = CaseRetriever(embedder, [case], use_faiss=False)
+    retriever.save(str(tmp_path))
+
+    loaded = CaseRetriever.load(str(tmp_path), MockEmbedder())
+    results = loaded.retrieve("VLAN trunk missing allowed VLAN", k=1)
+
+    assert results.retrieved_cases[0].case.case_id == "C001"
+    with np.testing.assert_raises_regex(ValueError, "Embedding model mismatch"):
+        CaseRetriever.load(str(tmp_path), MockEmbedder(model_name="different", dimension=384))

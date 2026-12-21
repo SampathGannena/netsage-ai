@@ -1,0 +1,91 @@
+{
+  "dataset_version": 1,
+  "split_evaluated": "dev",
+  "frozen_test_evaluated": false,
+  "embedder_model": "all-MiniLM-L6-v2",
+  "generator": "MockLLMClient (offline; not a production LLM baseline)",
+  "retriever_type": "faiss_cosine",
+  "query_count": 4,
+  "knowledge_recall_at_5": 1.0,
+  "knowledge_mrr": 0.8333333333333334,
+  "first_relevant_ranks": [
+    {
+      "query_id": "D1-C001",
+      "first_relevant_rank": 1,
+      "first_relevant_chunk_id": "8b464bfc3714b6e1"
+    },
+    {
+      "query_id": "D2-C002",
+      "first_relevant_rank": 3,
+      "first_relevant_chunk_id": "d6b482cdaca01b7c"
+    },
+    {
+      "query_id": "D3-C010",
+      "first_relevant_rank": 1,
+      "first_relevant_chunk_id": "ed1c2b3b10e8e704"
+    },
+    {
+      "query_id": "D4-C011",
+      "first_relevant_rank": 1,
+      "first_relevant_chunk_id": "0a6a50ea9df3b602"
+    }
+  ],
+  "case_recall_at_5": null,
+  "case_mrr": null,
+  "diagnosis_accuracy": 1.0,
+  "diagnosis_accuracy_method": "Existing Evaluator heuristic; not human-judged accuracy.",
+  "model_load_ms": 31113.778900000398,
+  "index_build_ms": 8081.974000000628,
+  "mean_query_to_mock_diagnosis_ms": 34.01404999976876,
+  "median_query_to_mock_diagnosis_ms": 34.43870000046445,
+  "per_query_ms": [
+    {
+      "query_id": "D1-C001",
+      "latency_ms": 39.76609999881475
+    },
+    {
+      "query_id": "D2-C002",
+      "latency_ms": 27.41269999933138
+    },
+    {
+      "query_id": "D3-C010",
+      "latency_ms": 32.56640000108746
+    },
+    {
+      "query_id": "D4-C011",
+      "latency_ms": 36.31099999984144
+    }
+  ],
+  "diagnosis_results": [
+    {
+      "query_id": "D1-C001",
+      "case_id": "C001",
+      "correct_by_existing_heuristic": true,
+      "match_score": 0.6
+    },
+    {
+      "query_id": "D2-C002",
+      "case_id": "C002",
+      "correct_by_existing_heuristic": true,
+      "match_score": 0.67
+    },
+    {
+      "query_id": "D3-C010",
+      "case_id": "C010",
+      "correct_by_existing_heuristic": true,
+      "match_score": 0.8
+    },
+    {
+      "query_id": "D4-C011",
+      "case_id": "C011",
+      "correct_by_existing_heuristic": true,
+      "match_score": 0.56
+    }
+  ],
+  "open_limitations": [
+    "No independent case-relevance labels were approved; case retrieval metrics are omitted.",
+    "Diagnosis accuracy uses the existing lexical heuristic and mock generator.",
+    "Latency excludes real external LLM inference.",
+    "Frozen test data was not evaluated."
+  ]
+}

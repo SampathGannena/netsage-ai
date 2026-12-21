@@ -1,0 +1,88 @@
+{
+  "dataset_version": 1,
+  "label_status": "user-approved",
+  "split_policy": "A lab ID may occur in dev or frozen_test, but not both.",
+  "dev": [
+    {
+      "query_id": "D1-C001",
+      "case_id": "C001",
+      "lab_id": "C001",
+      "query_text": "Symptom: Host in VLAN 10 cannot reach VLAN 20 resources\nTopology: Switch SW1 VLAN 10 -> Router R1 -> Switch SW1 VLAN 20\nObserved command evidence: show vlan brief: VLAN 10 exists, VLAN 20 missing from port Gi0/2. show interfaces: Gi0/2 up/up but not tagged for VLAN 20. show ip route: routes exist but not used.\nObserved configuration evidence: interface Gi0/2\n switchport mode access\n switchport access vlan 10\n!\nshow interfaces Gi0/2 switchport",
+      "relevant_chunk_ids": [
+        "8b464bfc3714b6e1"
+      ]
+    },
+    {
+      "query_id": "D2-C002",
+      "case_id": "C002",
+      "lab_id": "C002",
+      "query_text": "Symptom: Trunk link between switches drops intermittently\nTopology: SW1 Gi0/1 trunk to SW2 Gi0/1\nObserved command evidence: show interfaces trunk: allowed VLAN list does not include VLAN 30. show interfaces Gi0/1: up/up. show vlan: VLAN 30 configured on both switches.",
+      "relevant_chunk_ids": [
+        "d6b482cdaca01b7c"
+      ]
+    },
+    {
+      "query_id": "D3-C010",
+      "case_id": "C010",
+      "lab_id": null,
+      "query_text": "Symptom: Hosts on VLAN 100 get APIPA; VLAN 10 DHCP works\nTopology: DHCP server on VLAN 10, hosts on VLAN 100\nObserved command evidence: show ip helper-address on VLAN 100: no helper configured. show ip route: VLAN 100 to VLAN 10 route exists. show ip dhcp relay: no relay configured for VLAN 100. show ip dhcp pool: only VLAN 10 pool exists.",
+      "relevant_chunk_ids": [
+        "ed1c2b3b10e8e704"
+      ]
+    },
+    {
+      "query_id": "D4-C011",
+      "case_id": "C011",
+      "lab_id": null,
+      "query_text": "Symptom: Hosts 10.0.0.101-10.0.0.110 cannot obtain DHCP; others work\nTopology: DHCP pool 10.0.0.0/24, servers 10.0.0.50\nObserved command evidence: show ip dhcp pool: excluded-address 10.0.0.101 10.0.0.110. show ip dhcp binding: no entries for .101-.110. show ip dhcp statistics: server active, all other ranges leasing normally.",
+      "relevant_chunk_ids": [
+        "0a6a50ea9df3b602"
+      ]
+    }
+  ],
+  "frozen_test": [
+    {
+      "query_id": "T1-C003",
+      "case_id": "C003",
+      "lab_id": "C003",
+      "query_text": "Symptom: PC connects to switch but gets no IP; other VLANs work\nTopology: PC on SW1 port Gi0/10 assigned to VLAN 50\nObserved command evidence: show vlan brief: VLAN 50 exists on SW1. show interfaces Gi0/10 switchport: native VLAN 1. show spanning-tree: VLAN 50 blocked. show ip config on router: VLAN 50 native VLAN is 2, not 1.",
+      "relevant_chunk_ids": [
+        "439a1ec98a317df7"
+      ]
+    },
+    {
+      "query_id": "T2-C004",
+      "case_id": "C004",
+      "lab_id": "C004",
+      "query_text": "Symptom: Traffic to server VLAN 100 mysteriously fails after topology change\nTopology: New server moved to separate VLAN 100\nObserved command evidence: show vlan: VLAN 100 listed. show interfaces: all ports show 'dynamic' VLAN state. show vlan id 100: only shows switch management, no physical ports. show spanning-tree: VLAN 100 not participating.",
+      "relevant_chunk_ids": [
+        "94745ca7801b4105"
+      ]
+    },
+    {
+      "query_id": "T3-C012",
+      "case_id": "C012",
+      "lab_id": null,
+      "query_text": "Symptom: Hosts get IP but address range is 10.0.1.0/24; expected 10.0.0.0/24\nTopology: DHCP configured, subnet planning changed\nObserved command evidence: show ip dhcp pool: network 10.0.1.0 255.255.255.0. show ip dhcp binding: all leases from 10.0.1.x. show ip route on router: only 10.0.0.0/24 network expected. show interfaces: expected network not configured.",
+      "relevant_chunk_ids": [
+        "7523f7f641239021",
+        "4768b2aff9672ff8"
+      ]
+    },
+    {
+      "query_id": "T4-C014",
+      "case_id": "C014",
+      "lab_id": null,
+      "query_text": "Symptom: Hosts get IP from DHCP but DNS not configured\nTopology: DHCP server on router, DNS not specified\nObserved command evidence: show ip dhcp pool: no dns-server option configured. show ip name-server on client: empty. ipconfig /all on client: DNS servers: none. show ip route: DNS server IP not in DHCP pool config.",
+      "relevant_chunk_ids": [
+        "243dcf4c301a1d1b"
+      ]
+    }
+  ],
+  "excluded_pending_data_review": [
+    {
+      "case_id": "C009",
+      "reason": "The case expects DHCP pool exhaustion, but the observed output says 230 of 254 addresses are leased; the stated evidence does not establish exhaustion."
+    }
+  ]
+}
