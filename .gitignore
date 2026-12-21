@@ -63,6 +63,7 @@ outputs/logs/
 *.log
 logs/
 reviews/
+reports/
 
 # Sensitive
 .api_keys

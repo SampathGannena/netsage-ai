@@ -3,6 +3,7 @@ Case Embedder - Convert cases to vector embeddings using sentence-transformers.
 """
 
 import hashlib
+import os
 import re
 from typing import List, Optional, Protocol, Tuple, Union
 
@@ -192,4 +193,5 @@ def get_embedder(
     """
     if use_mock:
         return MockEmbedder(model_name or "mock-token-hash")
-    return CaseEmbedder(model_name or CaseEmbedder.DEFAULT_MODEL)
+    configured_model = model_name or os.getenv("EMBEDDING_MODEL")
+    return CaseEmbedder(configured_model or CaseEmbedder.DEFAULT_MODEL)

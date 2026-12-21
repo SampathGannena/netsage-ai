@@ -18,16 +18,65 @@ The script is safe: it never applies any network configuration.
 
 import argparse
 import json
+import os
+import re
 import sys
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, List
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+
+def load_dotenv_if_present(dotenv_path: Path = ROOT / ".env") -> None:
+    """Load KEY=VALUE entries without overriding variables from the process."""
+    path = Path(dotenv_path)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+def _build_llm_client(use_openai: bool, use_live_llm: bool) -> Any:
+    """Select the configured live provider or the deterministic mock."""
+    from ai.diagnoser import MockLLMClient, create_llm_client
+
+    if use_openai or use_live_llm:
+        return create_llm_client()
+    return MockLLMClient()
+
+
+def _phase5_model_metadata(
+    diagnoser: Any,
+    embedding_model: str,
+    auto_accept: bool,
+) -> Dict[str, Any]:
+    return {
+        "llm_provider": diagnoser.llm_provider,
+        "llm_model": diagnoser.llm_model,
+        "embedding_model": embedding_model,
+        "is_mock_llm": diagnoser.is_mock_llm,
+        "failure_analysis_eligible": (
+            not diagnoser.is_mock_llm and not auto_accept
+        ),
+    }
 
 
 def load_case_from_csv(case_id: str, csv_path: Path):
@@ -73,6 +122,7 @@ def append_evaluation_row(row: dict, csv_path: Path):
 
 
 def main():
+    load_dotenv_if_present()
     parser = argparse.ArgumentParser(description="Run end-to-end NetSage AI workflow for a case or all cases")
     parser.add_argument("--case", help="case_id to run through the workflow (omit with --all)")
     parser.add_argument("--all", action="store_true", help="Run the workflow for all cases in data/cases.csv")
@@ -103,7 +153,16 @@ def main():
         action="store_true",
         help=argparse.SUPPRESS,
     )
-    parser.add_argument("--use-openai", action="store_true", help="Use OpenAI LLM client instead of mock (requires OPENAI_API_KEY)")
+    parser.add_argument(
+        "--use-openai",
+        action="store_true",
+        help="Use the LLM_PROVIDER-configured live client (legacy flag; defaults to OpenAI)",
+    )
+    parser.add_argument(
+        "--use-live-llm",
+        action="store_true",
+        help="Use the live provider selected by LLM_PROVIDER",
+    )
     parser.add_argument("--auto-accept", action="store_true", help="Automatically accept AI diagnoses (non-interactive)")
     args = parser.parse_args()
     if args.rerank and args.retrieval_mode != "hybrid":
@@ -120,7 +179,7 @@ def main():
     )
     from rag.retriever import CaseRetriever
     from rules.rule_engine import RuleEngine, RuleContext
-    from ai.diagnoser import StructuredDiagnoser, OpenAILLMClient, MockLLMClient
+    from ai.diagnoser import StructuredDiagnoser, OpenAILLMClient
     from reconciliation.reconciler import EvidenceReconciler
     from review.reviewer import HumanReviewer
     from evaluation.evaluator import Evaluator
@@ -168,10 +227,7 @@ def main():
 
     # Prepare shared components
     # LLM client selection
-    if args.use_openai:
-        llm_client = OpenAILLMClient()
-    else:
-        llm_client = MockLLMClient()
+    llm_client = _build_llm_client(args.use_openai, args.use_live_llm)
 
     diagnoser = StructuredDiagnoser(llm_client=llm_client)
     reconciler = EvidenceReconciler()
@@ -194,18 +250,19 @@ def main():
                 "rerank_enabled": rag_integration.rerank_enabled,
                 "mock_embedder": args.mock_embedder,
                 "use_faiss": retriever.use_faiss,
-                "use_openai": args.use_openai,
+                "use_openai": isinstance(llm_client, OpenAILLMClient),
+                "use_live_llm": not diagnoser.is_mock_llm,
                 "auto_accept": args.auto_accept,
             },
             "retrieved_chunk_ids": [],
             "prompt_version": None,
             "prompt_hash": None,
             "index_version": index_version,
-            "embedding_model": embedding_model,
-            "llm_provider": diagnoser.llm_provider,
-            "llm_model": diagnoser.llm_model,
-            "is_mock_llm": diagnoser.is_mock_llm,
-            "failure_analysis_eligible": not diagnoser.is_mock_llm,
+            **_phase5_model_metadata(
+                diagnoser,
+                embedding_model,
+                args.auto_accept,
+            ),
             "raw_output": None,
             "parsed_output": None,
             "validation_status": "not_run",
@@ -223,16 +280,19 @@ def main():
                 for field in (
                     "prompt_version",
                     "prompt_hash",
-                    "llm_provider",
-                    "llm_model",
-                    "is_mock_llm",
-                    "failure_analysis_eligible",
                     "raw_output",
                     "parsed_output",
                     "validation_status",
                 ):
                     run_record[field] = telemetry.get(field)
                 run_record["errors"].extend(telemetry.get("errors", []))
+                run_record.update(
+                    _phase5_model_metadata(
+                        diagnoser,
+                        embedding_model,
+                        args.auto_accept,
+                    )
+                )
             run_record["end_to_end_latency_ms"] = (
                 time.perf_counter() - started
             ) * 1000

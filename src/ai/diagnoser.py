@@ -86,7 +86,12 @@ class GroqLLMClient:
         temperature: Optional[float] = None,
     ) -> None:
         self.api_key = api_key or os.getenv("GROQ_API_KEY") or os.getenv("LLM_API_KEY")
-        self.model = model or os.getenv("GROQ_MODEL", "llama-3.1-405b-reasoning")
+        self.model = (
+            model
+            or os.getenv("GROQ_MODEL")
+            or os.getenv("LLM_MODEL")
+            or "llama-3.1-405b-reasoning"
+        )
         self.temperature = (
             temperature
             if temperature is not None
@@ -370,7 +375,7 @@ def create_llm_client(
     Raises:
         ValueError: If provider is unknown or API key is missing
     """
-    provider = provider or os.getenv("LLM_PROVIDER", "openai").lower()
+    provider = (provider or os.getenv("LLM_PROVIDER") or "openai").strip().lower()
     
     if provider == "openai":
         return OpenAILLMClient(api_key=api_key, model=model, **kwargs)

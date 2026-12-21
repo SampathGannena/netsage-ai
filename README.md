@@ -236,6 +236,72 @@ Warm mean/p95 retrieval latency was 25.17/40.51 ms for hybrid and
 `outputs\phase4_hybrid_dev.json` and
 `outputs\phase4_hybrid_rerank_dev.json`; the frozen split was not evaluated.
 
+### Offline failure analysis (Phase 6)
+
+Analyze the Phase 5 diagnosis and review JSONL logs without changing them or
+calling an LLM:
+
+```powershell
+python src\failure_analysis.py
+python src\failure_analysis.py --prompt-version "sha256:59791cf11c5c1fb94d34b7c7ca7e9581d51a143f717b3358f4801fa88169278e" --index-version "sha256:b3b5429b5a5a20a95a08bf1107ddb80c987d0f8e26ee2ce5f9ee7426e423160a"
+python src\failure_analysis.py --include-ineligible --out-dir reports\debug
+```
+
+By default, runs without `failure_analysis_eligible: true`, mock-LLM runs, and
+auto-accepted runs are excluded. The debug override includes them and marks the
+override in the summary. Duplicate review records are reduced to the latest
+`reviewed_at` timestamp, using file order when timestamps cannot be compared.
+Unreviewed eligible diagnoses are reported as review-coverage gaps, not model
+failures; reviews without an eligible matching request are reported as
+orphans. The summary includes verdict/failure rates, calibration flags,
+latency p50 (median), nearest-rank p95 and mean, globally and grouped by prompt
+version, index version, retrieval mode, and model. Malformed JSONL lines are
+skipped and counted.
+
+The command writes `reports\phase6_summary.json` and
+`reports\phase6_actionable_cases.md`; `reports\` is gitignored. Optional input
+paths are `--runs-path` and `--reviews-path`, and exact-version filters are
+`--prompt-version` and `--index-version`.
+
+### Pre-flight secret scan
+
+Scan the case CSV and networking knowledge files before a live
+`--use-openai` diagnosis:
+
+```powershell
+python src\preflight_secret_scan.py
+python src\preflight_secret_scan.py data\cases.csv data\knowledge packet_tracer\labs --json-out reports\preflight_secret_scan.json
+```
+
+By default the scanner checks `data\cases.csv`, `data\knowledge\`, and
+`packet_tracer\labs\`. It scans supported text/config formats, skips generated
+and virtual-environment directories, and does not parse `.pkt` files. Finding
+values are masked in console and JSON output. Obvious lab placeholders and
+environment-variable lookups are ignored. Exit code `1` means findings or a
+scan error were detected; review and correct the source data before sending a
+case to a live provider. Optional JSON reports must be placed under the
+gitignored `reports\` directory.
+
+### Phase 7 cohort regression gate
+
+Compare reviewed, eligible baseline and candidate cohorts by prompt/index
+version. For example:
+
+```powershell
+python src\regression_gate.py --baseline-prompt prompt-v1 --baseline-index index-v1 --candidate-prompt prompt-v2 --candidate-index index-v2
+python src\regression_gate.py --baseline-prompt prompt-v1 --candidate-prompt prompt-v2 --retrieval-mode hybrid --llm-model gpt-model --min-samples 10 --strict-insufficient-samples
+```
+
+The gate reuses Phase 6 JSONL parsing, eligibility, review deduplication, and
+failure categorization. It compares all eligible reviewed runs for cohort
+metrics and uses the latest eligible evaluated run per `case_id` for paired
+transitions. By default, insufficient samples produce `WARN` (exit `0`);
+`--strict-insufficient-samples` changes that condition to `FAIL` (exit `1`).
+Quality or latency gate failures also return `1`. Reports are written to
+`reports\phase7_regression_report.json` and
+`reports\phase7_regression_report.md`; `--out-dir` can select a subdirectory
+under the gitignored `reports\` directory.
+
 ---
 
 ## Phase 8 — Dashboard
@@ -277,12 +343,21 @@ Run a mock diagnosis and collect a human verdict:
 python src\orchestrator.py --case C001
 ```
 
-For a real OpenAI-backed record, configure `OPENAI_API_KEY` or `LLM_API_KEY`
-outside the repository and run without `--auto-accept`:
+Copy `.env.example` to `.env` and set `LLM_PROVIDER` to `groq` or `openai`,
+with the matching `GROQ_API_KEY` or `OPENAI_API_KEY` (or `LLM_API_KEY`).
+The orchestrator reads `.env` at startup; exported process variables take
+precedence. `EMBEDDING_MODEL` selects the Sentence Transformers model and
+defaults to `all-MiniLM-L6-v2` when unset or empty.
+
+Run a live-provider record without `--auto-accept`:
 
 ```powershell
-python src\orchestrator.py --case C001 --use-openai
+python src\orchestrator.py --case C001 --use-live-llm
 ```
+
+`--use-openai` remains available for compatibility and now delegates to the
+provider selected by `LLM_PROVIDER`; set `LLM_PROVIDER=openai` when OpenAI is
+the intended provider. The default run still uses the deterministic mock.
 
 The current provider prompt contains the active case ID, symptom, topology,
 show-command output (including the observed configuration excerpt), rule
