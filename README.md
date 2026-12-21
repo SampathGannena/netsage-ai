@@ -261,6 +261,37 @@ Connect all components into a single flow:
 7. Verification commands provided
 8. Statistics updated
 
+Diagnosis runs append one redacted JSONL record to
+`outputs\logs\diagnosis_runs.jsonl`, including prompt and in-memory index
+fingerprints, retrieval ranks, validation outcome, and timings. Failed runs are
+also recorded. Mock runs have `is_mock_llm: true`; Phase 6 failure analysis
+should exclude them. Reviewer decisions and corrections append to
+`reviews\human_reviews.jsonl` with the matching `request_id`. Both directories
+are gitignored. Prompt text and environment variables are not logged; common
+credentials, enable secrets, password hashes, and SNMP communities are redacted
+from persisted case/output text.
+
+Run a mock diagnosis and collect a human verdict:
+
+```powershell
+python src\orchestrator.py --case C001
+```
+
+For a real OpenAI-backed record, configure `OPENAI_API_KEY` or `LLM_API_KEY`
+outside the repository and run without `--auto-accept`:
+
+```powershell
+python src\orchestrator.py --case C001 --use-openai
+```
+
+The current provider prompt contains the active case ID, symptom, topology,
+show-command output (including the observed configuration excerpt), rule
+results, the retrieval query, retrieved historical case records, and retrieved
+knowledge chunk text. Retrieved case records currently include their stored
+fault and fix labels. The API key and other environment variables are not part
+of the prompt or logs. Review the case and retrieved context before enabling a
+real provider; log redaction does not alter provider-bound prompt content.
+
 ---
 
 ## Phase 10 — Demo

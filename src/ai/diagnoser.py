@@ -2,6 +2,7 @@
 Structured LLM diagnoser for Phase 5.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any, Dict, Optional, Protocol
 
 from .models import DiagnosisRequest, DiagnosisResponse
 from .parser import parse_diagnosis_json
+from rag.diagnosis_logging import redact_sensitive_text
 
 
 DEFAULT_PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "diagnose_prompt.md"
@@ -403,6 +405,24 @@ class StructuredDiagnoser:
         self.llm_client = llm_client or MockLLMClient()
         self.prompt_path = prompt_path or DEFAULT_PROMPT_PATH
         self.prompt_template = self._load_prompt_template(self.prompt_path)
+        if isinstance(self.llm_client, MockLLMClient):
+            self.llm_provider = "mock"
+            self.llm_model = "deterministic-mock"
+        elif isinstance(self.llm_client, OpenAILLMClient):
+            self.llm_provider = "openai"
+            self.llm_model = self.llm_client.model
+        elif isinstance(self.llm_client, GroqLLMClient):
+            self.llm_provider = "groq"
+            self.llm_model = self.llm_client.model
+        else:
+            self.llm_provider = type(self.llm_client).__name__
+            self.llm_model = getattr(
+                self.llm_client,
+                "model",
+                type(self.llm_client).__name__,
+            )
+        self.is_mock_llm = self.llm_provider == "mock"
+        self.last_run: Dict[str, Any] = {}
 
     def diagnose(
         self,
@@ -411,9 +431,61 @@ class StructuredDiagnoser:
         rule_results: Optional[Any] = None,
     ) -> DiagnosisResponse:
         """Run diagnosis and return a validated DiagnosisResponse."""
-        prompt = self.build_prompt(current_case, retrieval_result, rule_results)
-        raw_response = self.llm_client.generate(prompt, self.SYSTEM_PROMPT)
-        return parse_diagnosis_json(raw_response)
+        self.last_run = {
+            "prompt_version": None,
+            "prompt_hash": None,
+            "llm_provider": self.llm_provider,
+            "llm_model": self.llm_model,
+            "is_mock_llm": self.is_mock_llm,
+            "failure_analysis_eligible": not self.is_mock_llm,
+            "raw_output": None,
+            "parsed_output": None,
+            "validation_status": "not_run",
+            "errors": [],
+        }
+        try:
+            prompt = self.build_prompt(current_case, retrieval_result, rule_results)
+            prompt_template = redact_sensitive_text(self.prompt_template)
+            safe_prompt = redact_sensitive_text(prompt)
+            self.last_run["prompt_version"] = (
+                "sha256:"
+                + hashlib.sha256(prompt_template.encode("utf-8")).hexdigest()
+            )
+            self.last_run["prompt_hash"] = hashlib.sha256(
+                safe_prompt.encode("utf-8")
+            ).hexdigest()
+            raw_response = self.llm_client.generate(prompt, self.SYSTEM_PROMPT)
+            self.last_run["raw_output"] = raw_response
+            try:
+                diagnosis = parse_diagnosis_json(raw_response)
+            except Exception as exc:
+                self.last_run["validation_status"] = "invalid"
+                self.last_run["errors"].append(
+                    {
+                        "stage": "validation",
+                        "type": type(exc).__name__,
+                        "message": str(exc),
+                    }
+                )
+                raise
+            self.last_run["parsed_output"] = diagnosis.model_dump()
+            self.last_run["validation_status"] = "valid"
+            return diagnosis
+        except Exception as exc:
+            if not self.last_run["errors"]:
+                self.last_run["validation_status"] = "error"
+                self.last_run["errors"].append(
+                    {
+                        "stage": (
+                            "llm"
+                            if self.last_run["prompt_hash"] is not None
+                            else "prompt"
+                        ),
+                        "type": type(exc).__name__,
+                        "message": str(exc),
+                    }
+                )
+            raise
 
     def build_prompt(
         self,

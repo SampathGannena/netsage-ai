@@ -19,6 +19,9 @@ The script is safe: it never applies any network configuration.
 import argparse
 import json
 import sys
+import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
@@ -40,6 +43,8 @@ def load_case_from_csv(case_id: str, csv_path: Path):
 
 
 def save_ai_output_single(output: dict, path: Path):
+    from rag.diagnosis_logging import redact_sensitive_data
+
     path.parent.mkdir(parents=True, exist_ok=True)
     data = []
     if path.exists():
@@ -49,12 +54,14 @@ def save_ai_output_single(output: dict, path: Path):
                 data = []
         except Exception:
             data = []
-    data.append(output)
+    data.append(redact_sensitive_data(output))
     path.write_text(json.dumps(data, indent=2, ensure_ascii=True), encoding="utf-8")
 
 
 def append_evaluation_row(row: dict, csv_path: Path):
     import csv
+
+    from rag.diagnosis_logging import redact_sensitive_data
 
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not csv_path.exists()
@@ -62,7 +69,7 @@ def append_evaluation_row(row: dict, csv_path: Path):
         writer = csv.DictWriter(f, fieldnames=list(row.keys()))
         if write_header:
             writer.writeheader()
-        writer.writerow(row)
+        writer.writerow(redact_sensitive_data(row))
 
 
 def main():
@@ -106,6 +113,11 @@ def main():
     from rag.knowledge import KnowledgeIngestor
     from rag.integration import RAGIntegration
     from rag.embedder import get_embedder, MockEmbedder
+    from rag.diagnosis_logging import (
+        DiagnosisRunLogger,
+        build_index_version,
+        redact_sensitive_data,
+    )
     from rag.retriever import CaseRetriever
     from rules.rule_engine import RuleEngine, RuleContext
     from ai.diagnoser import StructuredDiagnoser, OpenAILLMClient, MockLLMClient
@@ -137,6 +149,11 @@ def main():
         use_faiss=True if args.use_faiss else None,
         search_mode=args.retrieval_mode,
     )
+    embedding_model = str(getattr(embedder, "model_name", type(embedder).__name__))
+    index_version = build_index_version(retriever, embedding_model)
+    diagnosis_logger = DiagnosisRunLogger(
+        outputs_dir / "logs" / "diagnosis_runs.jsonl"
+    )
     print(
         "Indexed "
         f"{len(all_cases)} cases and {len(knowledge_chunks)} knowledge chunks "
@@ -163,26 +180,122 @@ def main():
     rule_engine = RuleEngine()
 
     def process_case(case_obj):
-        # rules
-        context = RuleContext.from_case(case_obj.to_dict())
-        rule_results_local = rule_engine.run_rules_from_context(case_obj.case_id, context)
+        request_id = str(uuid.uuid4())
+        started = time.perf_counter()
+        run_record = {
+            "request_id": request_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "case_id": case_obj.case_id,
+            "queries": [],
+            "retrieval_mode": retriever.search_mode,
+            "config_flags": {
+                "query_rewrite": args.query_rewrite,
+                "rerank_requested": args.rerank,
+                "rerank_enabled": rag_integration.rerank_enabled,
+                "mock_embedder": args.mock_embedder,
+                "use_faiss": retriever.use_faiss,
+                "use_openai": args.use_openai,
+                "auto_accept": args.auto_accept,
+            },
+            "retrieved_chunk_ids": [],
+            "prompt_version": None,
+            "prompt_hash": None,
+            "index_version": index_version,
+            "embedding_model": embedding_model,
+            "llm_provider": diagnoser.llm_provider,
+            "llm_model": diagnoser.llm_model,
+            "is_mock_llm": diagnoser.is_mock_llm,
+            "failure_analysis_eligible": not diagnoser.is_mock_llm,
+            "raw_output": None,
+            "parsed_output": None,
+            "validation_status": "not_run",
+            "errors": [],
+            "retrieval_latency_ms": None,
+            "end_to_end_latency_ms": None,
+        }
+        stage = "rule_check"
+        diagnosis_called = False
+        retrieval_started = None
 
-        # Retrieve from observed case evidence and rule failures, excluding self.
-        retrieval = rag_integration.retrieve_for_case(
-            case_obj,
-            rule_results_local,
-            k=5,
-            threshold=0.0,
-        )
+        def append_run_record():
+            if diagnosis_called:
+                telemetry = diagnoser.last_run
+                for field in (
+                    "prompt_version",
+                    "prompt_hash",
+                    "llm_provider",
+                    "llm_model",
+                    "is_mock_llm",
+                    "failure_analysis_eligible",
+                    "raw_output",
+                    "parsed_output",
+                    "validation_status",
+                ):
+                    run_record[field] = telemetry.get(field)
+                run_record["errors"].extend(telemetry.get("errors", []))
+            run_record["end_to_end_latency_ms"] = (
+                time.perf_counter() - started
+            ) * 1000
+            diagnosis_logger.append_safely(run_record)
 
-        # diagnose
-        diagnosis_local = diagnoser.diagnose(case_obj, retrieval, rule_results_local)
+        try:
+            context = RuleContext.from_case(case_obj.to_dict())
+            rule_results_local = rule_engine.run_rules_from_context(
+                case_obj.case_id,
+                context,
+            )
+
+            stage = "retrieval"
+            run_record["queries"] = rag_integration.build_queries_for_case(
+                case_obj,
+                rule_results_local,
+            )
+            retrieval_started = time.perf_counter()
+            retrieval = rag_integration.retrieve_for_case(
+                case_obj,
+                rule_results_local,
+                k=5,
+                threshold=0.0,
+            )
+            run_record["retrieval_latency_ms"] = retrieval.search_time_ms
+            run_record["retrieved_chunk_ids"] = [
+                {
+                    "chunk_id": item.chunk.chunk_id,
+                    "rank": item.rank,
+                }
+                for item in retrieval.retrieved_knowledge
+            ]
+
+            stage = "diagnosis"
+            diagnosis_called = True
+            diagnosis_local = diagnoser.diagnose(
+                case_obj,
+                retrieval,
+                rule_results_local,
+            )
+        except Exception as exc:
+            if retrieval_started is not None and run_record["retrieval_latency_ms"] is None:
+                run_record["retrieval_latency_ms"] = (
+                    time.perf_counter() - retrieval_started
+                ) * 1000
+            run_record["errors"].append(
+                {
+                    "stage": stage,
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                }
+            )
+            append_run_record()
+            raise
+
+        append_run_record()
 
         # reconcile
         reconciliation_local = reconciler.reconcile(diagnosis_local, rule_results_local, retrieval, case_id=case_obj.case_id)
 
         # persist AI output
         ai_record_local = {
+            "request_id": request_id,
             "case_id": case_obj.case_id,
             "diagnosis": diagnosis_local.model_dump(),
             "rule_results": rule_results_local.to_dict(),
@@ -194,12 +307,29 @@ def main():
 
         # present summaries
         print(f"\n=== Case {case_obj.case_id} ===")
-        print(json.dumps(diagnosis_local.model_dump(), indent=2))
-        print(json.dumps(reconciliation_local.to_dict(), indent=2))
+        print(
+            json.dumps(
+                redact_sensitive_data(diagnosis_local.model_dump()),
+                indent=2,
+            )
+        )
+        print(
+            json.dumps(
+                redact_sensitive_data(reconciliation_local.to_dict()),
+                indent=2,
+            )
+        )
 
         # human review
         if args.auto_accept:
-            review_local = reviewer.accept(diagnosis_local, reconciliation_local, reviewer="auto", notes="Auto-accepted", case_id=case_obj.case_id)
+            review_local = reviewer.accept(
+                diagnosis_local,
+                reconciliation_local,
+                reviewer="auto",
+                notes="Auto-accepted",
+                case_id=case_obj.case_id,
+                request_id=request_id,
+            )
             print(f"{case_obj.case_id}: Auto-accepted.")
         else:
             # interactive per-case
@@ -209,7 +339,14 @@ def main():
                     break
 
             if decision == "a":
-                review_local = reviewer.accept(diagnosis_local, reconciliation_local, reviewer="cli_user", notes="Accepted via CLI", case_id=case_obj.case_id)
+                review_local = reviewer.accept(
+                    diagnosis_local,
+                    reconciliation_local,
+                    reviewer="cli_user",
+                    notes="Accepted via CLI",
+                    case_id=case_obj.case_id,
+                    request_id=request_id,
+                )
                 print(f"{case_obj.case_id}: Accepted.")
             elif decision == "e":
                 human_correction = input("Enter corrected diagnosis summary: ").strip()
@@ -224,6 +361,7 @@ def main():
                     reviewer="cli_user",
                     notes="Edited via CLI",
                     case_id=case_obj.case_id,
+                    request_id=request_id,
                 )
                 print(f"{case_obj.case_id}: Edited and recorded.")
             else:
@@ -237,6 +375,7 @@ def main():
                     reviewer="cli_user",
                     notes="Rejected via CLI",
                     case_id=case_obj.case_id,
+                    request_id=request_id,
                 )
                 print(f"{case_obj.case_id}: Rejected and recorded.")
 

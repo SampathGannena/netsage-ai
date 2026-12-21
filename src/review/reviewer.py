@@ -9,9 +9,12 @@ network change.
 import csv
 import json
 import uuid
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from rag.diagnosis_logging import redact_sensitive_data
 
 from .models import HumanReviewRecord, ReviewDecision, ReviewValidationError
 
@@ -36,8 +39,16 @@ class HumanReviewer:
     ) -> None:
         self.review_store_path = Path(review_store_path)
         self.responsible_ai_log_path = Path(responsible_ai_log_path)
-        self.review_store_path.parent.mkdir(parents=True, exist_ok=True)
-        self.responsible_ai_log_path.parent.mkdir(parents=True, exist_ok=True)
+        for path in (self.review_store_path, self.responsible_ai_log_path):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            except Exception as exc:
+                warnings.warn(
+                    "Could not initialize human-review log directory "
+                    f"({type(exc).__name__}); review decisions will still be returned.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
 
     def accept(
         self,
@@ -47,6 +58,7 @@ class HumanReviewer:
         notes: str = "",
         case_id: Optional[str] = None,
         save: bool = True,
+        request_id: Optional[str] = None,
     ) -> HumanReviewRecord:
         """Accept the AI diagnosis as the final human-approved diagnosis."""
         diagnosis_dict = self._to_dict(diagnosis)
@@ -61,10 +73,11 @@ class HumanReviewer:
             correction_reason="",
             final_diagnosis=diagnosis_dict,
             approved_for_fix=True,
+            request_id=request_id,
         )
         self._validate(record)
         if save:
-            self.save_review(record)
+            self._save_safely(self.save_review, record)
         return record
 
     def edit(
@@ -78,6 +91,7 @@ class HumanReviewer:
         notes: str = "",
         case_id: Optional[str] = None,
         save: bool = True,
+        request_id: Optional[str] = None,
     ) -> HumanReviewRecord:
         """Edit the AI diagnosis and save the corrected final diagnosis."""
         record = self._build_record(
@@ -91,11 +105,12 @@ class HumanReviewer:
             correction_reason=correction_reason,
             final_diagnosis=self._final_diagnosis_to_dict(final_diagnosis),
             approved_for_fix=True,
+            request_id=request_id,
         )
         self._validate(record)
         if save:
-            self.save_review(record)
-            self.save_responsible_ai_log(record)
+            self._save_safely(self.save_review, record)
+            self._save_safely(self.save_responsible_ai_log, record)
         return record
 
     def reject(
@@ -108,6 +123,7 @@ class HumanReviewer:
         notes: str = "",
         case_id: Optional[str] = None,
         save: bool = True,
+        request_id: Optional[str] = None,
     ) -> HumanReviewRecord:
         """Reject the AI diagnosis. Rejected diagnoses do not approve a fix."""
         final_diagnosis = {
@@ -126,18 +142,36 @@ class HumanReviewer:
             correction_reason=correction_reason,
             final_diagnosis=final_diagnosis,
             approved_for_fix=False,
+            request_id=request_id,
         )
         self._validate(record)
         if save:
-            self.save_review(record)
-            self.save_responsible_ai_log(record)
+            self._save_safely(self.save_review, record)
+            self._save_safely(self.save_responsible_ai_log, record)
         return record
 
     def save_review(self, record: HumanReviewRecord) -> None:
         """Append one complete review record to JSONL storage."""
         self.review_store_path.parent.mkdir(parents=True, exist_ok=True)
         with self.review_store_path.open("a", encoding="utf-8") as file:
-            file.write(json.dumps(record.to_dict(), ensure_ascii=True) + "\n")
+            file.write(
+                json.dumps(
+                    redact_sensitive_data(record.to_dict()),
+                    ensure_ascii=True,
+                )
+                + "\n"
+            )
+
+    def _save_safely(self, writer: Any, record: HumanReviewRecord) -> None:
+        try:
+            writer(record)
+        except Exception as exc:
+            warnings.warn(
+                "Could not persist human-review log "
+                f"({type(exc).__name__}); the review result is still returned.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     def save_responsible_ai_log(self, record: HumanReviewRecord) -> None:
         """
@@ -157,7 +191,7 @@ class HumanReviewer:
             if needs_header:
                 writer.writeheader()
             writer.writerow(
-                {
+                redact_sensitive_data({
                     "case_id": record.case_id,
                     "ai_diagnosis": record.ai_diagnosis,
                     "ai_confidence": f"{record.ai_confidence:.2f}",
@@ -165,7 +199,7 @@ class HumanReviewer:
                     "human_correction": record.human_correction,
                     "reason": record.correction_reason,
                     "final_diagnosis": record.final_diagnosis_summary,
-                }
+                })
             )
 
     def load_reviews(self) -> List[HumanReviewRecord]:
@@ -220,6 +254,7 @@ class HumanReviewer:
         correction_reason: str,
         final_diagnosis: Dict[str, Any],
         approved_for_fix: bool,
+        request_id: Optional[str],
     ) -> HumanReviewRecord:
         resolved_case_id = (
             case_id
@@ -244,6 +279,7 @@ class HumanReviewer:
             final_diagnosis_summary=self._diagnosis_summary(final_diagnosis),
             approved_for_fix=approved_for_fix,
             notes=notes.strip(),
+            request_id=request_id,
         )
 
     def _validate(self, record: HumanReviewRecord) -> None:

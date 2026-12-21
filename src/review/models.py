@@ -39,6 +39,7 @@ class HumanReviewRecord:
     final_diagnosis_summary: str
     approved_for_fix: bool
     notes: str = ""
+    request_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         result = asdict(self)
