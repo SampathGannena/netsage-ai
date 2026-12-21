@@ -3,10 +3,12 @@
 import json
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
+from rank_bm25 import BM25Okapi
 
+from .bm25 import tokenize_network_text
 from .embedder import Embedder
 from .models import (
     CaseData,
@@ -22,8 +24,13 @@ except ImportError:
     faiss = None
 
 
+RRF_K = 60
+RRF_CANDIDATE_DEPTH = 60
+SEARCH_MODES = {"vector", "bm25", "hybrid"}
+
+
 class CaseRetriever:
-    """Retrieve relevant cases and Markdown knowledge chunks using cosine similarity."""
+    """Retrieve cases and knowledge with vector, BM25, or hybrid search."""
 
     def __init__(
         self,
@@ -31,10 +38,20 @@ class CaseRetriever:
         cases: Optional[List[CaseData]] = None,
         knowledge_chunks: Optional[List[KnowledgeChunk]] = None,
         use_faiss: Optional[bool] = None,
+        search_mode: str = "hybrid",
     ) -> None:
+        if search_mode not in SEARCH_MODES:
+            raise ValueError(
+                f"search_mode must be one of {sorted(SEARCH_MODES)}, got {search_mode!r}"
+            )
         self.embedder = embedder
         self.cases = cases or []
         self.knowledge_chunks = knowledge_chunks or []
+        self.search_mode = search_mode
+        self.case_bm25 = None
+        self.knowledge_bm25 = None
+        self.case_bm25_token_sets: List[Set[str]] = []
+        self.knowledge_bm25_token_sets: List[Set[str]] = []
         self.case_id_to_index: Dict[str, int] = {}
         self.case_embeddings = np.empty((0, embedder.embedding_dimension), dtype=np.float32)
         self.knowledge_embeddings = np.empty((0, embedder.embedding_dimension), dtype=np.float32)
@@ -67,17 +84,27 @@ class CaseRetriever:
         self.cases = list(cases)
         self.knowledge_chunks = list(chunks)
         self.case_id_to_index = {case_id: i for i, case_id in enumerate(case_ids)}
-        self.case_embeddings = self._embed_texts(
-            [case.to_embedding_text() for case in self.cases]
-        )
-        self.knowledge_embeddings = self._embed_texts(
-            [
-                f"{chunk.title}\n{chunk.section}\n{chunk.content}"
-                for chunk in self.knowledge_chunks
-            ]
-        )
+        if self.search_mode == "bm25":
+            self.case_embeddings = np.empty(
+                (0, self.embedder.embedding_dimension), dtype=np.float32
+            )
+            self.knowledge_embeddings = np.empty(
+                (0, self.embedder.embedding_dimension), dtype=np.float32
+            )
+        else:
+            self.case_embeddings = self._embed_texts(
+                [case.to_embedding_text() for case in self.cases]
+            )
+            self.knowledge_embeddings = self._embed_texts(
+                [
+                    f"{chunk.title}\n{chunk.section}\n{chunk.content}"
+                    for chunk in self.knowledge_chunks
+                ]
+            )
         self.case_index = self._make_index(self.case_embeddings)
         self.knowledge_index = self._make_index(self.knowledge_embeddings)
+        if self.search_mode in {"bm25", "hybrid"}:
+            self._build_bm25_indices()
         self.indexed = True
 
     def retrieve(
@@ -98,29 +125,82 @@ class CaseRetriever:
             raise ValueError("threshold must be between 0 and 1")
 
         started = time.perf_counter()
-        query_vector = self._embed_texts([query_text])
-        excluded = exclude_ids or set()
-        case_matches = [
-            (index, score)
-            for index, score in self._search(
-                query_vector, self.case_embeddings, self.case_index, k + len(excluded)
-            )
-            if self.cases[index].case_id not in excluded and score >= threshold
-        ][:k]
-        excluded_knowledge_count = sum(
-            chunk.case_id in excluded for chunk in self.knowledge_chunks
+        excluded = set(exclude_ids or set())
+        query_vector = (
+            self._embed_texts([query_text])
+            if self.search_mode in {"vector", "hybrid"}
+            else None
         )
-        knowledge_matches = [
-            (index, score)
-            for index, score in self._search(
+        query_tokens = (
+            tokenize_network_text(query_text)
+            if self.search_mode in {"bm25", "hybrid"}
+            else []
+        )
+        candidate_limit = (
+            max(k, RRF_CANDIDATE_DEPTH)
+            if self.search_mode == "hybrid"
+            else k
+        )
+
+        if self.search_mode in {"vector", "hybrid"}:
+            vector_cases = self._rank_vector(
+                query_vector,
+                self.case_embeddings,
+                self.case_index,
+                self.cases,
+                excluded,
+                candidate_limit,
+                threshold,
+            )
+            vector_knowledge = self._rank_vector(
                 query_vector,
                 self.knowledge_embeddings,
                 self.knowledge_index,
-                k + excluded_knowledge_count,
+                self.knowledge_chunks,
+                excluded,
+                candidate_limit,
+                threshold,
             )
-            if self.knowledge_chunks[index].case_id not in excluded
-            and score >= threshold
-        ][:k]
+        else:
+            vector_cases = []
+            vector_knowledge = []
+
+        if self.search_mode in {"bm25", "hybrid"}:
+            bm25_cases = self._rank_bm25(
+                self.case_bm25,
+                self.case_bm25_token_sets,
+                self.cases,
+                query_tokens,
+                excluded,
+                candidate_limit,
+                threshold if self.search_mode == "bm25" else 0.0,
+            )
+            bm25_knowledge = self._rank_bm25(
+                self.knowledge_bm25,
+                self.knowledge_bm25_token_sets,
+                self.knowledge_chunks,
+                query_tokens,
+                excluded,
+                candidate_limit,
+                threshold if self.search_mode == "bm25" else 0.0,
+            )
+        else:
+            bm25_cases = []
+            bm25_knowledge = []
+
+        if self.search_mode == "vector":
+            case_matches = vector_cases[:k]
+            knowledge_matches = vector_knowledge[:k]
+        elif self.search_mode == "bm25":
+            case_matches = bm25_cases[:k]
+            knowledge_matches = bm25_knowledge[:k]
+        else:
+            case_matches = self._reciprocal_rank_fusion(
+                vector_cases, bm25_cases, limit=k
+            )
+            knowledge_matches = self._reciprocal_rank_fusion(
+                vector_knowledge, bm25_knowledge, limit=k
+            )
         retrieved_cases = [
             RetrievedCase(self.cases[index], float(score), rank)
             for rank, (index, score) in enumerate(case_matches, start=1)
@@ -175,6 +255,7 @@ class CaseRetriever:
             "model_name": self.embedder.model_name,
             "embedding_dimension": self.embedder.embedding_dimension,
             "use_faiss": self.use_faiss,
+            "search_mode": self.search_mode,
             "cases": [case.to_dict() for case in self.cases],
             "knowledge_chunks": [chunk.to_dict() for chunk in self.knowledge_chunks],
         }
@@ -199,6 +280,7 @@ class CaseRetriever:
         retriever = CaseRetriever(
             embedder,
             use_faiss=bool(metadata["use_faiss"]),
+            search_mode=metadata.get("search_mode", "hybrid"),
         )
         retriever.cases = [CaseData(**case) for case in metadata["cases"]]
         retriever.knowledge_chunks = [
@@ -215,6 +297,8 @@ class CaseRetriever:
         retriever.knowledge_index = retriever._make_index(
             retriever.knowledge_embeddings
         )
+        if retriever.search_mode in {"bm25", "hybrid"}:
+            retriever._build_bm25_indices()
         retriever.indexed = True
         return retriever
 
@@ -228,7 +312,124 @@ class CaseRetriever:
             "model_name": self.embedder.model_name,
             "embedding_dimension": self.embedder.embedding_dimension,
             "retriever_type": "faiss_cosine" if self.use_faiss else "exact_cosine",
+            "search_mode": self.search_mode,
         }
+
+    def _build_bm25_indices(self) -> None:
+        case_tokens = [
+            tokenize_network_text(case.to_embedding_text()) for case in self.cases
+        ]
+        knowledge_tokens = [
+            tokenize_network_text(f"{chunk.title}\n{chunk.section}\n{chunk.content}")
+            for chunk in self.knowledge_chunks
+        ]
+        self.case_bm25_token_sets = [set(tokens) for tokens in case_tokens]
+        self.knowledge_bm25_token_sets = [
+            set(tokens) for tokens in knowledge_tokens
+        ]
+        self.case_bm25 = self._make_bm25_index(case_tokens)
+        self.knowledge_bm25 = self._make_bm25_index(knowledge_tokens)
+
+    @staticmethod
+    def _make_bm25_index(tokenized_texts: List[List[str]]) -> Optional[BM25Okapi]:
+        if not tokenized_texts or not any(tokenized_texts):
+            return None
+        return BM25Okapi(tokenized_texts)
+
+    def _rank_vector(
+        self,
+        query_vector: Optional[np.ndarray],
+        vectors: np.ndarray,
+        index,
+        items: Sequence[Union[CaseData, KnowledgeChunk]],
+        exclude_ids: Set[str],
+        limit: int,
+        threshold: float,
+    ) -> List[Tuple[int, float]]:
+        if query_vector is None or not len(vectors):
+            return []
+        excluded_count = sum(item.case_id in exclude_ids for item in items)
+        candidates = self._search(
+            query_vector,
+            vectors,
+            index,
+            limit + excluded_count,
+        )
+        return [
+            (item_index, score)
+            for item_index, score in candidates
+            if items[item_index].case_id not in exclude_ids and score >= threshold
+        ][:limit]
+
+    @staticmethod
+    def _rank_bm25(
+        bm25: Optional[BM25Okapi],
+        token_sets: List[Set[str]],
+        items: Sequence[Union[CaseData, KnowledgeChunk]],
+        query_tokens: List[str],
+        exclude_ids: Set[str],
+        limit: int,
+        threshold: float,
+    ) -> List[Tuple[int, float]]:
+        if bm25 is None or not query_tokens:
+            return []
+        scores = bm25.get_scores(query_tokens)
+        eligible_indices = [
+            index
+            for index, item in enumerate(items)
+            if item.case_id not in exclude_ids
+            and any(token in token_sets[index] for token in query_tokens)
+        ]
+        if not eligible_indices:
+            return []
+        ranked_indices = sorted(
+            (
+                index for index in eligible_indices
+            ),
+            key=lambda index: (-scores[index], index),
+        )
+        minimum_score = float(scores[ranked_indices[-1]])
+        maximum_score = float(scores[ranked_indices[0]])
+        score_range = maximum_score - minimum_score
+        ranked_scores = [
+            (
+                index,
+                1.0
+                if score_range == 0
+                else float((scores[index] - minimum_score) / score_range),
+            )
+            for index in ranked_indices
+        ]
+        return [
+            (index, score)
+            for index, score in ranked_scores
+            if score >= threshold
+        ][:limit]
+
+    @staticmethod
+    def _reciprocal_rank_fusion(
+        *rankings: List[Tuple[int, float]],
+        limit: int,
+    ) -> List[Tuple[int, float]]:
+        fused_scores: Dict[int, float] = {}
+        insertion_order: Dict[int, int] = {}
+        for ranking in rankings:
+            for rank, (item_index, _) in enumerate(ranking, start=1):
+                if item_index not in fused_scores:
+                    fused_scores[item_index] = 0.0
+                    insertion_order[item_index] = len(insertion_order)
+                fused_scores[item_index] += 1.0 / (RRF_K + rank)
+        ordered_indices = sorted(
+            fused_scores,
+            key=lambda item_index: (
+                -fused_scores[item_index],
+                insertion_order[item_index],
+            ),
+        )
+        return [
+            (item_index, fused_scores[item_index])
+            for item_index in ordered_indices[:limit]
+        ]
 
     def _embed_texts(self, texts: List[str]) -> np.ndarray:
         if not texts:
@@ -237,9 +438,10 @@ class CaseRetriever:
             embeddings = np.asarray(self.embedder.embed_text(texts[0]), dtype=np.float32)[
                 None, :
             ]
-        elif hasattr(self.embedder, "model"):
+        elif getattr(self.embedder, "model", None) is not None:
+            model = getattr(self.embedder, "model")
             embeddings = np.asarray(
-                self.embedder.model.encode(
+                model.encode(
                     texts, convert_to_numpy=True, normalize_embeddings=True
                 ),
                 dtype=np.float32,
@@ -264,6 +466,8 @@ class CaseRetriever:
     def _make_index(self, vectors: np.ndarray):
         if not self.use_faiss or len(vectors) == 0:
             return None
+        if faiss is None:
+            raise ImportError("FAISS was requested but faiss-cpu is not installed")
         index = faiss.IndexFlatIP(self.embedder.embedding_dimension)
         index.add(vectors)
         return index

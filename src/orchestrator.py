@@ -71,6 +71,12 @@ def main():
     parser.add_argument("--all", action="store_true", help="Run the workflow for all cases in data/cases.csv")
     parser.add_argument("--use-faiss", action="store_true", help="Use FAISS index (requires faiss-cpu installed)")
     parser.add_argument(
+        "--retrieval-mode",
+        choices=("vector", "bm25", "hybrid"),
+        default="hybrid",
+        help="Choose vector, BM25, or hybrid retrieval (default: hybrid)",
+    )
+    parser.add_argument(
         "--mock-embedder",
         action="store_true",
         help="Use deterministic lexical test embeddings instead of the real model",
@@ -117,11 +123,13 @@ def main():
         all_cases,
         knowledge_chunks=knowledge_chunks,
         use_faiss=True if args.use_faiss else None,
+        search_mode=args.retrieval_mode,
     )
     print(
         "Indexed "
         f"{len(all_cases)} cases and {len(knowledge_chunks)} knowledge chunks "
-        f"using {retriever.get_stats()['retriever_type']}."
+        f"using {retriever.get_stats()['retriever_type']} "
+        f"with {retriever.search_mode} search."
     )
     rag_integration = RAGIntegration(retriever)
 

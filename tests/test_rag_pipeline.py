@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from rag.ingest import CaseIngestor
 from rag.integration import RAGIntegration
 from rag.knowledge import KnowledgeIngestor
 from rag.models import CaseData, KnowledgeChunk
+from rag.bm25 import tokenize_network_text
 from rag.retriever import CaseRetriever
 from rules.models import AllRulesResult, RuleCheckStatus, RuleResult
 
@@ -254,6 +256,69 @@ def test_vlan_lab_search_returns_the_matching_packet_tracer_guide():
     )
 
 
+def test_network_tokenizer_preserves_addresses_interfaces_and_acl_numbers():
+    tokens = tokenize_network_text(
+        "ACL 150 blocks 192.168.100.0/24 on Gi0/1.50; check "
+        "GigabitEthernet 0/0 and VLAN 100."
+    )
+
+    assert "192.168.100.0/24" in tokens
+    assert "gi0/1.50" in tokens
+    assert "gigabitethernet0/0" in tokens
+    assert "vlan100" in tokens
+    assert "acl150" in tokens
+    assert "150" in tokens
+
+
+def test_rrf_uses_k_60_and_rewards_consensus():
+    fused = CaseRetriever._reciprocal_rank_fusion(
+        [(0, 0.9), (1, 0.8), (2, 0.7)],
+        [(1, 0.9), (2, 0.8), (0, 0.7)],
+        limit=3,
+    )
+
+    assert fused[0][0] == 1
+    assert np.isclose(fused[0][1], (1 / 62) + (1 / 61))
+
+
+def test_all_retrieval_modes_exclude_active_case_and_lab_before_top_k():
+    active_case = make_case("C001", "needle marker route", "Active fault")
+    other_case = make_case("C002", "needle marker fallback", "Other fault")
+    active_lab_chunk = KnowledgeChunk(
+        chunk_id="active-lab",
+        source_path="lab.md",
+        title="Active lab",
+        section="Needle",
+        content="needle marker route",
+        case_id="C001",
+    )
+    remaining_chunk = KnowledgeChunk(
+        chunk_id="remaining-guide",
+        source_path="guide.md",
+        title="Guide",
+        section="Needle",
+        content="needle marker fallback",
+    )
+
+    for use_faiss in (False, True):
+        for search_mode in ("vector", "bm25", "hybrid"):
+            retriever = CaseRetriever(
+                MockEmbedder(),
+                [active_case, other_case],
+                [active_lab_chunk, remaining_chunk],
+                use_faiss=use_faiss,
+                search_mode=search_mode,
+            )
+            result = retriever.retrieve(
+                "needle marker route",
+                k=1,
+                exclude_ids={"C001"},
+            )
+
+            assert result.retrieved_cases[0].case.case_id == "C002"
+            assert result.retrieved_knowledge[0].chunk.chunk_id == "remaining-guide"
+
+
 def test_diagnosis_request_accepts_symptom_without_topology_or_cli_output():
     request = DiagnosisRequest(
         symptom="Users cannot reach the server",
@@ -400,6 +465,16 @@ def test_saved_index_round_trips_and_checks_embedding_model(tmp_path):
     loaded = CaseRetriever.load(str(tmp_path), MockEmbedder())
     results = loaded.retrieve("VLAN trunk missing allowed VLAN", k=1)
 
+    assert retriever.search_mode == "hybrid"
+    assert loaded.search_mode == "hybrid"
     assert results.retrieved_cases[0].case.case_id == "C001"
+
+    metadata_path = tmp_path / "metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata.pop("search_mode")
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    legacy_loaded = CaseRetriever.load(str(tmp_path), MockEmbedder())
+    assert legacy_loaded.search_mode == "hybrid"
+
     with np.testing.assert_raises_regex(ValueError, "Embedding model mismatch"):
         CaseRetriever.load(str(tmp_path), MockEmbedder(model_name="different", dimension=384))
