@@ -212,7 +212,7 @@ Verification:
 
 ```
 Setup:
-  2 Switches, 1 Router
+  2 switches (SW1 and Layer 3 switch R1; no separate router)
   Access Point (VLAN 100 guest)
   File Server (VLAN 10 internal)
   Guest Laptop
@@ -221,7 +221,7 @@ Setup:
 Configuration:
   VLAN 10: Internal (192.168.10.0/24)
   VLAN 100: Guest WiFi (192.168.100.0/24)
-  Router with DHCP on both VLANs
+  Layer 3 switch with VLAN 10/100 SVIs and ip routing
   
 Broken State:
   ❌ NO ACL between VLANs
@@ -232,8 +232,9 @@ Symptom:
   ping from guest to internal server: SUCCESS (should FAIL)
   
 Fix:
-  access-list 150 deny ip 192.168.100.0 0.0.0.255 192.168.10.0
-  interface vlan 10
+  access-list 150 deny ip 192.168.100.0 0.0.0.255 192.168.10.0 0.0.0.255
+  access-list 150 permit ip any any
+  interface vlan 100
   ip access-group 150 in
   
 Verification:
@@ -242,7 +243,7 @@ Verification:
 ```
 
 **Time**: 15 minutes
-**Devices**: 2 switches + 1 router + AP + 4 hosts
+**Devices**: 2 switches + 1 AP + 3 hosts (employee PC, file server, guest client)
 **Key Skills**: VLAN, routing, ACL, security
 **Impact**: Critical security vulnerability
 
@@ -445,11 +446,11 @@ packet_tracer/
 ### Hard (15 min) — C029
 
 ```
-1. Create 2 switches, 1 router, 1 AP
-2. Add servers and clients
-3. Configure VLANs 10 (internal), 100 (guest)
-4. Configure router DHCP for both
-5. Connect AP to VLAN 100
+1. Use access switch SW1 and Layer 3 switch R1; no separate router
+2. Connect AP1 to VLAN 100
+3. Add the employee PC, internal file server, and guest client
+4. Configure VLAN 10/100 SVIs and enable ip routing on R1
+5. Configure DHCP for the guest subnet on R1
 6. Test: Guest can reach internal server ❌
 7. Verify vulnerability
 8. Create ACL blocking VLAN 100→10

@@ -177,16 +177,18 @@ Calculate metrics:
 - Breakdown by concept, severity, difficulty
 
 The approved retrieval labels are in `data/retrieval_eval.json`. Run the dev
-split only with:
+split with either vector backend:
 
 ```powershell
-python src\evaluation\run_rag_eval.py
+python src\evaluation\run_rag_eval.py --retriever faiss --output outputs\retrieval_baseline_dev_faiss.json
+python src\evaluation\run_rag_eval.py --retriever numpy --output outputs\retrieval_baseline_dev_numpy.json
 ```
 
-The report is written to `outputs/retrieval_baseline_dev.json`. It uses the
-real sentence-transformer embedder and the offline `MockLLMClient`; diagnosis
-accuracy is the existing heuristic, not human-judged accuracy. The frozen test
-split is deliberately not run by this command.
+These reports include first-relevant ranks by source. Retrieval-only queries do
+not require a case ID; diagnosis metrics are calculated only for case-linked
+queries. The run uses the real sentence-transformer embedder and offline
+`MockLLMClient`; diagnosis accuracy is the existing heuristic, not human-judged
+accuracy. The frozen test split is deliberately not run by this command.
 
 ---
 

@@ -171,17 +171,15 @@ Try **C009: DHCP Pool Exhausted**
 Try **C029: Guest Isolation Breach**
 
 **Packet Tracer setup:**
-1. 2 switches
-2. 1 router
-3. 1 access point
-4. 2+ internal servers/hosts
-5. 2+ guest WiFi clients
-6. Configure VLANs (internal + guest)
-7. Trunk configuration
-8. DHCP for both VLANs
-9. Test: Guest can access internal server (vulnerability)
-10. Fix: Apply ACL to block guest-to-internal
-11. Verify: Guest blocked but internal still works
+1. 2 switches: access switch SW1 and Layer 3 switch R1 (no separate router)
+2. 1 access point
+3. 1 employee PC and 1 internal file server
+4. 1 guest WiFi client
+5. Configure VLANs 10 (internal) and 100 (guest)
+6. Trunk SW1 to R1 and enable `ip routing` on R1
+7. Test: Guest can access the internal server (vulnerability)
+8. Apply an ACL inbound on R1's VLAN 100 SVI
+9. Verify: Guest is blocked while internal connectivity remains
 
 **Time: 15 minutes**
 **Comprehensive test of VLAN, routing, and ACL**

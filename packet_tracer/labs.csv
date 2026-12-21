@@ -27,5 +27,5 @@ C025,NAT_Not_Configured,NAT_Network,5,1,1,3,Medium,12,Layer3,High,Ready
 C026,NAT_Inside_Outside_Reversed,NAT_Network,5,1,1,3,Medium,12,Layer3,High,Ready
 C027,NAT_Static_Conflict,NAT_Network,5,1,1,3,Medium,12,Layer3,High,Ready
 C028,SSID_Broadcast_Disabled,Wireless_Network,5,1,1,3,Easy,8,Layer2,High,Ready
-C029,Guest_Isolation_Breach,Wireless_Security,6,2,1,4,Hard,15,Layer3,High,Ready
+C029,Guest_Isolation_Breach,Wireless_Security,6,2,0,3,Hard,15,Layer3,High,Ready
 C030,Wireless_VLAN_Not_Routed,Wireless_Routing,7,2,1,3,Hard,15,Layer3,High,Ready

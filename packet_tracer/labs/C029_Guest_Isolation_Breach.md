@@ -42,12 +42,12 @@ Guest Wi-Fi clients can reach internal file server (should be isolated)
                 Gi0/0
                    │
         ┌──────────┴──────────┐
-        │      Router        │
+        │  Layer 3 Switch  │
         │        R1          │
         │  NO ACL BETWEEN    │
         │  VLANS             │ ❌ SECURITY ISSUE
-        │  Default route     │
-        │  allows everything │
+        │  IP routing       │
+        │  enabled, no ACL  │
         └──────────┬──────────┘
                    │
                 Gi0/1
@@ -84,27 +84,27 @@ VLAN Configuration:
     Ports: Gi0/1 (to employees)
     
   VLAN 100: Guest network (WiFi guests)
-    Ports: (none - handled by router)
+    Ports: Guest-facing access/trunk ports
 
-Trunk Interface (Gi0/5 to Router):
+Trunk Interface (Gi0/5 to Layer 3 switch R1):
   Mode: Trunk
   Allowed VLANs: 10, 100
   Native VLAN: 1
   Status: connected, passing both VLANs
 ```
 
-### Router R1
+### Layer 3 Switch R1 (SVIs)
 
 ```
 Interface Gi0/0 (toward Switch):
   Mode: Trunk (802.1q)
   Allowed VLANs: 10, 100
   
-Interface VLAN 10 (Internal):
+SVI VLAN 10 (Internal):
   IP: 192.168.10.1 / 255.255.255.0
   Gateway for internal hosts
   
-Interface VLAN 100 (Guest):
+SVI VLAN 100 (Guest):
   IP: 192.168.100.1 / 255.255.255.0
   Gateway for guest clients
   DHCP Server: YES
@@ -113,7 +113,7 @@ Interface VLAN 100 (Guest):
 Routing:
   ❌ NO ACL between VLAN 10 and VLAN 100
   ❌ NO access-list applied
-  ✓ Default route allows everything
+  ✓ IP routing enabled
   Result: All inter-VLAN traffic permitted
 ```
 
@@ -153,7 +153,9 @@ interface GigabitEthernet0/5
  switchport mode trunk
 !
 
-! Router R1
+! Layer 3 Switch R1
+
+ip routing
 
 interface GigabitEthernet0/0
  no ip address
@@ -168,7 +170,7 @@ interface Vlan100
  ip address 192.168.100.1 255.255.255.0
 !
 ! ❌ NO ACCESS CONTROL LIST ❌
-! ❌ DEFAULT ROUTE ALLOWS ALL ❌
+! ✓ IP ROUTING ENABLED
 ```
 
 ## Why This Is Critical
@@ -179,12 +181,12 @@ interface Vlan100
 2. Gets DHCP lease: 192.168.100.50
 3. Wants to access internal server
 4. Sends packet to 192.168.10.100
-5. Packet reaches router:
+5. Packet reaches the Layer 3 switch:
    - Source: 192.168.100.50 (guest)
    - Destination: 192.168.10.100 (internal)
-6. Router has routes for both VLANs
+6. Layer 3 switch has routes for both VLANs
 7. **NO ACL blocks inter-VLAN traffic** ❌
-8. Router forwards packet to VLAN 10
+8. Layer 3 switch forwards the packet to VLAN 10
 9. Internal server responds
 10. Guest gets access to confidential data
 
@@ -267,7 +269,7 @@ C       192.168.10.0/24 is directly connected, Vlan10
 C       192.168.100.0/24 is directly connected, Vlan100
 ```
 
-**Evidence**: Router knows both networks and can route between them. No ACL prevents the routing.
+**Evidence**: The Layer 3 switch knows both networks and can route between them. No ACL prevents the routing.
 
 ### Command: show running-config | include access-list
 
@@ -299,46 +301,46 @@ Vlan10 is up, line protocol is up
 
 **NO ACL between VLAN 10 (Internal) and VLAN 100 (Guest).**
 
-The router has routes for both VLANs and forwards traffic by default. Without an ACL to deny guest-to-internal traffic, guests can access any internal resource.
+The Layer 3 switch has connected routes for both VLANs and routes traffic between them. Without an ACL to deny guest-to-internal traffic, guests can access internal resources.
 
 ## Fix Steps
 
 ### Step 1: Create Deny ACL (Guest → Internal)
 
 ```cisco
-Router> configure terminal
-Router(config)# access-list 150 deny ip 192.168.100.0 0.0.0.255 192.168.10.0 0.0.0.255
-Router(config)# access-list 150 permit ip any any
-Router(config)# exit
+Switch> configure terminal
+Switch(config)# access-list 150 deny ip 192.168.100.0 0.0.0.255 192.168.10.0 0.0.0.255
+Switch(config)# access-list 150 permit ip any any
+Switch(config)# exit
 ```
 
 This creates an ACL that:
 - **Denies**: Guest VLAN 100 → Internal VLAN 10
 - **Permits**: All other traffic
 
-### Step 2: Apply ACL to VLAN 10 Inbound
+### Step 2: Apply ACL to VLAN 100 Inbound
 
 ```cisco
-Router> configure terminal
-Router(config)# interface vlan 10
-Router(config-if)# ip access-group 150 in
-Router(config-if)# exit
-Router(config)# exit
-Router# copy running-config startup-config
+Switch> configure terminal
+Switch(config)# interface vlan 100
+Switch(config-if)# ip access-group 150 in
+Switch(config-if)# exit
+Switch(config)# exit
+Switch# copy running-config startup-config
 ```
 
-This prevents any traffic FROM VLAN 100 (guests) to VLAN 10 (internal) from being processed by VLAN 10.
+Inbound on the VLAN 100 SVI filters guest-originated traffic before it is routed toward VLAN 10.
 
-### Alternative Fix: Apply Outbound on VLAN 100
+### Alternative Fix: Apply Outbound on VLAN 10
 
 ```cisco
-Router> configure terminal
-Router(config)# interface vlan 100
-Router(config-if)# ip access-group 150 out
-Router(config-if)# exit
+Switch> configure terminal
+Switch(config)# interface vlan 10
+Switch(config-if)# ip access-group 150 out
+Switch(config-if)# exit
 ```
 
-Blocks outbound guest traffic destined for internal network.
+Filters guest traffic as it leaves VLAN 10 toward the internal network.
 
 ### Step 3: Test Isolation
 
@@ -370,7 +372,7 @@ Guest Laptop> net use \\192.168.10.100\Finance
 ### After Fix: show access-list 150
 
 ```
-Standard IP access list 150
+Extended IP access list 150
     10 deny ip 192.168.100.0 0.0.0.255 192.168.10.0 0.0.0.255 [match count: 2]
     20 permit ip any any [match count: 1456]
 ```
@@ -388,9 +390,9 @@ Employee PC1> ping 192.168.10.100
 ## Lab Completion Checklist
 
 - [ ] Switch configured with VLAN 10 (internal) and VLAN 100 (guest)
-- [ ] Router with trunk to switch
-- [ ] Router VLAN 10 interface: 192.168.10.1
-- [ ] Router VLAN 100 interface: 192.168.100.1
+- [ ] Layer 3 switch with `ip routing` and a trunk to the access switch
+- [ ] VLAN 10 SVI: 192.168.10.1
+- [ ] VLAN 100 SVI: 192.168.100.1
 - [ ] Access point configured for VLAN 100 (guest WiFi)
 - [ ] File server on 192.168.10.100 (internal)
 - [ ] Guest laptop gets DHCP (192.168.100.x)
@@ -398,13 +400,13 @@ Employee PC1> ping 192.168.10.100
 - [ ] ❌ Verify guest can ping internal server (vulnerability)
 - [ ] ❌ Verify guest can access file server (vulnerability)
 - [ ] Create ACL 150 denying VLAN 100 → VLAN 10
-- [ ] Apply ACL to VLAN 10 inbound
+- [ ] Apply ACL to VLAN 100 inbound
 - [ ] ✓ Verify guest CANNOT ping internal server
 - [ ] ✓ Verify internal users can still reach server
 - [ ] Document vulnerability and fix
 
 ## Time to Setup
-15 minutes (switch + router + AP + servers + clients)
+15 minutes (Layer 3 switch + access switch + AP + servers + clients)
 
 ## Difficulty
 Hard — requires understanding VLAN isolation, ACLs, and wireless configuration

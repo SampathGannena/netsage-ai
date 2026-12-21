@@ -81,9 +81,15 @@ Spanning-tree shows VLAN as blocked
    Port    Mode    Native vlan
    Gi0/1   on      1           ← Switch A
    
-2. On router (other side):
-   show interfaces Gi0/1 switchport trunk
-   Native vlan: 50             ← Router (Mismatch!)
+2. On the switch port:
+   show interfaces Gi0/1 switchport
+   Native VLAN: 50             ← Mismatch!
+   Or use show interfaces trunk for the trunk summary.
+
+   On a router-on-a-stick, inspect the existing subinterface:
+   show running-config interface Gi0/1.50
+   encapsulation dot1Q 50 native
+   ip address <existing-gateway-IP> <existing-mask>  ← Leave this unchanged
    
 3. show spanning-tree vlan 1
    → Shows blocked state (native VLAN conflict)
@@ -96,10 +102,11 @@ switch(config)# interface Gi0/1
 switch(config-if)# switchport trunk native vlan 50
 switch(config-if)# exit
 
-# Verify on router end too:
+# On a router-on-a-stick, update the existing subinterface:
 router# config terminal
-router(config)# interface Gi0/1
-router(config-if)# switchport trunk native vlan 50
+router(config)# interface Gi0/1.50
+router(config-subif)# encapsulation dot1Q 50 native
+# Keep the existing ip address line on Gi0/1.50 unchanged.
 ```
 
 **Verification:**
@@ -128,9 +135,9 @@ VLAN 30 shows status "not connected"
    Port    Allowed VLANs
    Gi0/1   1-3,10,20       ← VLAN 30 missing!
    
-2. show interfaces Gi0/1 switchport trunk allowed vlan
-   Gi0/1:
-   Allowed VLANs on trunk: 1-3,10,20
+2. show interfaces trunk
+   Port    Vlans allowed on trunk
+   Gi0/1   1-3,10,20
    ```
 
 **Fix:**
@@ -284,9 +291,8 @@ show vlan id 10                          # Specific VLAN
 show vlan name Sales                     # By VLAN name
 
 # View interface details
-show interfaces Gi0/1 switchport         # Switchport config
+show interfaces Gi0/1 switchport         # Specific switchport details
 show interfaces trunk                    # All trunks
-show interfaces Gi0/1 switchport trunk   # Specific trunk config
 
 # Configure access port
 interface Gi0/5

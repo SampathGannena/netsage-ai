@@ -1,5 +1,5 @@
 {
-  "dataset_version": 1,
+  "dataset_version": 2,
   "label_status": "user-approved",
   "split_policy": "A lab ID may occur in dev or frozen_test, but not both.",
   "dev": [
@@ -18,7 +18,7 @@
       "lab_id": "C002",
       "query_text": "Symptom: Trunk link between switches drops intermittently\nTopology: SW1 Gi0/1 trunk to SW2 Gi0/1\nObserved command evidence: show interfaces trunk: allowed VLAN list does not include VLAN 30. show interfaces Gi0/1: up/up. show vlan: VLAN 30 configured on both switches.",
       "relevant_chunk_ids": [
-        "d6b482cdaca01b7c"
+        "3c024f243caa91c6"
       ]
     },
     {
@@ -27,7 +27,7 @@
       "lab_id": null,
       "query_text": "Symptom: Hosts on VLAN 100 get APIPA; VLAN 10 DHCP works\nTopology: DHCP server on VLAN 10, hosts on VLAN 100\nObserved command evidence: show ip helper-address on VLAN 100: no helper configured. show ip route: VLAN 100 to VLAN 10 route exists. show ip dhcp relay: no relay configured for VLAN 100. show ip dhcp pool: only VLAN 10 pool exists.",
       "relevant_chunk_ids": [
-        "ed1c2b3b10e8e704"
+        "e486bc8f67781a98"
       ]
     },
     {
@@ -36,7 +36,245 @@
       "lab_id": null,
       "query_text": "Symptom: Hosts 10.0.0.101-10.0.0.110 cannot obtain DHCP; others work\nTopology: DHCP pool 10.0.0.0/24, servers 10.0.0.50\nObserved command evidence: show ip dhcp pool: excluded-address 10.0.0.101 10.0.0.110. show ip dhcp binding: no entries for .101-.110. show ip dhcp statistics: server active, all other ranges leasing normally.",
       "relevant_chunk_ids": [
-        "0a6a50ea9df3b602"
+        "7453242122db699f"
+      ]
+    },
+    {
+      "query_id": "D5",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "How does an 802.1Q trunk port carry multiple VLANs and handle untagged traffic?",
+      "relevant_chunk_ids": [
+        "bc2f842b291e0447"
+      ]
+    },
+    {
+      "query_id": "D6",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "In the VLAN guide's VLAN Naming Convention, which networks are assigned to VLAN 20 and VLAN 30?",
+      "relevant_chunk_ids": [
+        "849d959fb1c5e7c7"
+      ]
+    },
+    {
+      "query_id": "D7",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Which Cisco commands list all VLANs and inspect a specific VLAN such as VLAN 10?",
+      "relevant_chunk_ids": [
+        "0d108cdb63334069"
+      ]
+    },
+    {
+      "query_id": "D8",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Which commands show the switchport configuration for Gi0/1 and the configured trunks?",
+      "relevant_chunk_ids": [
+        "e6f3d3394959445e"
+      ]
+    },
+    {
+      "query_id": "D9",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Configure Gi0/5 as an access port assigned to VLAN 20. What commands are needed?",
+      "relevant_chunk_ids": [
+        "12a30bc34d603300"
+      ]
+    },
+    {
+      "query_id": "D10",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Newly joined PCs self-assign addresses while older ones keep working. How do I confirm the server has run out of addresses?",
+      "relevant_chunk_ids": [
+        "24587a46870e4034"
+      ]
+    },
+    {
+      "query_id": "D11",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "What is the DHCP DORA exchange, in order, from client discovery through lease acknowledgement?",
+      "relevant_chunk_ids": [
+        "0b9d87f94159f3aa"
+      ]
+    },
+    {
+      "query_id": "D12",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Which commands show DHCP pools, active bindings, statistics, and excluded addresses?",
+      "relevant_chunk_ids": [
+        "8ebcef2a826fa59c"
+      ]
+    },
+    {
+      "query_id": "D13",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Where do I check DHCP relay/helper-address configuration when clients are on another VLAN?",
+      "relevant_chunk_ids": [
+        "1a4348e4c03b9ef0"
+      ]
+    },
+    {
+      "query_id": "D14",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Explain the roles of a DHCP pool, relay, and lease time; what is a typical lease duration?",
+      "relevant_chunk_ids": [
+        "d897dcdc2e61a25c"
+      ]
+    },
+    {
+      "query_id": "D15",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "How do I shorten the DHCP lease when a pool is exhausting, and does that free existing infinite bindings?",
+      "relevant_chunk_ids": [
+        "dc26390559e86afb"
+      ]
+    },
+    {
+      "query_id": "D16",
+      "case_id": null,
+      "lab_id": null,
+      "query_text": "Hosts get no DHCP address. What troubleshooting sequence checks the pool, free addresses, relay, and connectivity?",
+      "relevant_chunk_ids": [
+        "9b66e66fa6398961"
+      ]
+    },
+    {
+      "query_id": "D17",
+      "case_id": null,
+      "lab_id": "C021",
+      "query_text": "Client 192.168.10.5 cannot connect to SMTP server 172.16.1.50:25, but HTTP and SSH work. What could explain this?",
+      "relevant_chunk_ids": [
+        "3f02bfc134bfdc54",
+        "35dce7cc648dbb80"
+      ]
+    },
+    {
+      "query_id": "D18",
+      "case_id": null,
+      "lab_id": "C021",
+      "query_text": "Router R1 shows matches on ACL 101's TCP/25 deny rule. Which output would show the rule order and hit counts?",
+      "relevant_chunk_ids": [
+        "268b7dc7f1b7ad04"
+      ]
+    },
+    {
+      "query_id": "D19",
+      "case_id": null,
+      "lab_id": "C021",
+      "query_text": "How can I verify whether ACL 101 is attached inbound or outbound on R1's Gi0/0 interface?",
+      "relevant_chunk_ids": [
+        "04dc52ddf644f864"
+      ]
+    },
+    {
+      "query_id": "D20",
+      "case_id": null,
+      "lab_id": "C021",
+      "query_text": "On R1, what does extended ACL 101 block or permit for TCP/25, TCP/443, TCP/80, TCP/22, and ICMP?",
+      "relevant_chunk_ids": [
+        "897541edd3dc9c9f"
+      ]
+    },
+    {
+      "query_id": "D21",
+      "case_id": null,
+      "lab_id": "C021",
+      "query_text": "How can I check the running configuration for ACL entries using show running-config | include access-list?",
+      "relevant_chunk_ids": [
+        "777f499620ae79c7"
+      ]
+    },
+    {
+      "query_id": "D22",
+      "case_id": null,
+      "lab_id": "C021",
+      "query_text": "Why does ACL 101 block SMTP despite later rules allowing other traffic?",
+      "relevant_chunk_ids": [
+        "35dce7cc648dbb80",
+        "52bf83a00dc93e91",
+        "3f02bfc134bfdc54"
+      ]
+    },
+    {
+      "query_id": "D23",
+      "case_id": null,
+      "lab_id": "C021",
+      "query_text": "After correcting the SMTP rule, what should a telnet test to 172.16.1.50 port 25 show?",
+      "relevant_chunk_ids": [
+        "0f339b1a887491e9"
+      ]
+    },
+    {
+      "query_id": "D24",
+      "case_id": null,
+      "lab_id": "C029",
+      "query_text": "GuestNet clients in VLAN 100 (192.168.100.50) can reach internal server 192.168.10.100. What is the isolation failure?",
+      "relevant_chunk_ids": [
+        "f7060476816b6fc2"
+      ]
+    },
+    {
+      "query_id": "D25",
+      "case_id": null,
+      "lab_id": "C029",
+      "query_text": "How is AP-1's GuestNet SSID mapped to VLAN 100, and what addressing does it use?",
+      "relevant_chunk_ids": [
+        "dd1870ea027b1f0b"
+      ]
+    },
+    {
+      "query_id": "D26",
+      "case_id": null,
+      "lab_id": "C029",
+      "query_text": "No ACL entries appear in the access-list output. What does the C029 evidence indicate about guest-to-internal traffic?",
+      "relevant_chunk_ids": [
+        "128e4f8a2b37d052",
+        "f62458be4a6ebe93"
+      ]
+    },
+    {
+      "query_id": "D27",
+      "case_id": null,
+      "lab_id": "C029",
+      "query_text": "What gateway addresses does Layer 3 switch R1 use for the internal and guest VLANs?",
+      "relevant_chunk_ids": [
+        "58ee1ccd835bcca8"
+      ]
+    },
+    {
+      "query_id": "D28",
+      "case_id": null,
+      "lab_id": "C029",
+      "query_text": "A guest laptop successfully pings 192.168.10.100. Which lab evidence demonstrates the breach?",
+      "relevant_chunk_ids": [
+        "5575fa2b249e6a40"
+      ]
+    },
+    {
+      "query_id": "D29",
+      "case_id": null,
+      "lab_id": "C029",
+      "query_text": "To block 192.168.100.0/24 from sending IP traffic to 192.168.10.0/24 while allowing other IP traffic, what ACL 150 entries does the lab propose?",
+      "relevant_chunk_ids": [
+        "6f285c92c2adb115"
+      ]
+    },
+    {
+      "query_id": "D30",
+      "case_id": null,
+      "lab_id": "C029",
+      "query_text": "In C029's ACL 150 application step, which VLAN interface and direction does the guide specify?",
+      "relevant_chunk_ids": [
+        "11abcf8119a43a4c"
       ]
     }
   ],
@@ -47,7 +285,7 @@
       "lab_id": "C003",
       "query_text": "Symptom: PC connects to switch but gets no IP; other VLANs work\nTopology: PC on SW1 port Gi0/10 assigned to VLAN 50\nObserved command evidence: show vlan brief: VLAN 50 exists on SW1. show interfaces Gi0/10 switchport: native VLAN 1. show spanning-tree: VLAN 50 blocked. show ip config on router: VLAN 50 native VLAN is 2, not 1.",
       "relevant_chunk_ids": [
-        "439a1ec98a317df7"
+        "6ab6ee9dc43d0a5c"
       ]
     },
     {
@@ -65,9 +303,9 @@
       "lab_id": null,
       "query_text": "Symptom: Hosts get IP but address range is 10.0.1.0/24; expected 10.0.0.0/24\nTopology: DHCP configured, subnet planning changed\nObserved command evidence: show ip dhcp pool: network 10.0.1.0 255.255.255.0. show ip dhcp binding: all leases from 10.0.1.x. show ip route on router: only 10.0.0.0/24 network expected. show interfaces: expected network not configured.",
       "relevant_chunk_ids": [
-        "7523f7f641239021",
-        "4768b2aff9672ff8"
-      ]
+        "9efeb1d463a1ee30"
+      ],
+      "label_review_note": "Removed chunk 4768b2aff9672ff8 after text-only relevance review; retained unchanged pool configuration chunk 9efeb1d463a1ee30. No retrieval was run."
     },
     {
       "query_id": "T4-C014",
@@ -75,7 +313,7 @@
       "lab_id": null,
       "query_text": "Symptom: Hosts get IP from DHCP but DNS not configured\nTopology: DHCP server on router, DNS not specified\nObserved command evidence: show ip dhcp pool: no dns-server option configured. show ip name-server on client: empty. ipconfig /all on client: DNS servers: none. show ip route: DNS server IP not in DHCP pool config.",
       "relevant_chunk_ids": [
-        "243dcf4c301a1d1b"
+        "df0aa531ba272db4"
       ]
     }
   ],

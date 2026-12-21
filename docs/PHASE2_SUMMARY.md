@@ -204,10 +204,9 @@ PC1> ping 192.168.10.10
 [Internal VLAN 10]
   Server: 192.168.10.100
   Employee: 192.168.10.5
-  ├─ Switch SW1
-  └─ Router R1 (NO ACL) ❌
-     ├─ Switch SW2
-     └─ Access Point AP1
+  ├─ Access switch SW1
+  └─ Layer 3 switch R1 (SVIs, ip routing; NO ACL) ❌
+     └─ Access Point AP1 (VLAN 100)
         └─ Guest Client: 192.168.100.50 (can reach 192.168.10.100!) ❌
 ```
 
@@ -228,10 +227,11 @@ Missing ACL blocks guest-to-internal traffic
 
 ### Fix
 ```cisco
+ip routing
 access-list 150 deny ip 192.168.100.0 0.0.0.255 192.168.10.0 0.0.0.255
 access-list 150 permit ip any any
 
-interface vlan 10
+interface vlan 100
  ip access-group 150 in
 ```
 

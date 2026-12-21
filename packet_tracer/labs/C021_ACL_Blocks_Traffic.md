@@ -121,7 +121,7 @@ When client attempts to reach mail server (172.16.1.50:25):
 5. Mail client times out
 
 But other protocols work:
-- Telnet (SSH port 22) → Line 4 allows → SUCCESS
+- SSH (TCP port 22) → Line 4 allows → SUCCESS
 - Web (HTTP/HTTPS) → Line 2/3 allow → SUCCESS
 
 ## Reproducing the Symptom

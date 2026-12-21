@@ -57,9 +57,16 @@ Router(config)# ip dhcp pool POOL1
 Router(dhcp-config)# network 10.0.0.0 255.255.254.0  (expanded from /24 to /23)
 Router(dhcp-config)# default-router 10.0.0.1
 Router(dhcp-config)# exit
+Router(config)# exit
+Router# configure terminal
+Router(config)# interface <client-facing-interface>
+Router(config-if)# ip address 10.0.0.1 255.255.254.0
+Router(config-if)# end
 
 Router# write memory
 ```
+
+The DHCP pool mask and the gateway interface mask must both be `/23`.
 
 **Fix - Option B: Reduce lease time**
 ```
@@ -69,6 +76,15 @@ Router(dhcp-config)# lease 2              (2 days instead of 7)
 Router(dhcp-config)# exit
 
 Router# write memory
+```
+
+A shorter configured lease does not make existing infinite bindings expire.
+Before clearing a binding, confirm the client is no longer present, inspect the
+specific binding, and clear only that client's address:
+
+```
+Router# show ip dhcp binding 10.0.0.12
+Router# clear ip dhcp binding 10.0.0.12
 ```
 
 **Verification:**
@@ -95,18 +111,11 @@ DHCP server on VLAN 10, but VLAN 100 needs IPs too
 
 **Validation:**
 ```
-Router# show ip helper-address
-Interface VLAN10: none
-Interface VLAN100: none              ← Missing!
-Interface VLAN100.1: none
+Router# show running-config interface <client-facing-interface>
+! Look for the ip helper-address line on the relay interface.
 
-Router# show run | include helper
-(no output = helper not configured)
-
-Router# show ip dhcp relay info
-DHCP relay information option is inserted
-Gateway IP address is 192.168.100.1
-Packets relayed: 0                  ← No relay happening!
+Router# show ip interface <client-facing-interface>
+! Inspect the IP parameters and helper address for this interface.
 ```
 
 **Fix:**
@@ -121,16 +130,19 @@ Router# write memory
 
 **Verification:**
 ```
-show ip helper-address
-Interface VLAN100
-  DHCP relay information option is inserted
-  Gateway IP address is 192.168.100.1
-  Helper address(es): 10.0.0.50     ← Configured!
+Router# show running-config interface <client-facing-interface>
+ ip helper-address 10.0.0.50
 
-# On client:
+Router# show ip interface <client-facing-interface>
+! Verify the configured helper address on the relay interface.
+
+# On the client:
 ipconfig /renew
 → Should now get 10.0.0.x address
 ```
+
+`show ip dhcp server statistics` reports counters on the DHCP server; it does
+not report relay-interface counters.
 
 ---
 
@@ -157,8 +169,8 @@ Pool POOL1
  Excluded addresses:
  10.0.0.101 - 10.0.0.110        ← Wrong! These should be available
 
-Router# show run | include excluded
- excluded-address 10.0.0.101 10.0.0.110
+Router# show running-config | include ip dhcp excluded-address
+ip dhcp excluded-address 10.0.0.101 10.0.0.110
 ```
 
 **Fix:**
@@ -276,16 +288,17 @@ Hosts not getting DHCP addresses
     └─ No → Continue to "Multi-VLAN check"
     ↓
 [Same VLAN check]
-    show ip dhcp statistics
+    On the DHCP server: show ip dhcp server statistics
     Packets processed
     ├─ 0 → No requests reaching server
     │   → Check if switch forwards DHCP broadcasts
     └─ > 0 → Continue
     ↓
 [Multi-VLAN check]
-    show ip helper-address
-    ├─ No helper address on VLAN → Add: ip helper-address <DHCP-IP>
-    └─ Helper configured → Verify IP is correct
+    On the relay: show running-config interface <client-facing-interface>
+    Also inspect: show ip interface <client-facing-interface>
+    ├─ No helper address → Add: ip helper-address <DHCP-IP>
+    └─ Helper configured → Verify the server IP is correct
     ↓
 [Check DNS configured]
     show ip dhcp pool
@@ -301,17 +314,18 @@ Hosts not getting DHCP addresses
 # View DHCP status
 show ip dhcp pool                    # All pools
 show ip dhcp binding                 # Leased addresses
-show ip dhcp statistics              # Request counts
-show ip dhcp excluded-address         # Excluded ranges
+show ip dhcp server statistics       # Server counters (run on DHCP server)
+show running-config | include ip dhcp excluded-address # Excluded ranges
 
 # View configuration
 show run | include dhcp              # All DHCP config
-show ip helper-address               # Relay addresses
+show running-config interface <client-facing-interface> # Relay configuration
+show ip interface <client-facing-interface>             # Interface IP parameters/helper
 
 # Troubleshoot
 debug ip dhcp server packet          # See DHCP packets (caution: verbose)
-clear ip dhcp binding <IP>           # Force lease release
-clear ip dhcp binding *              # Release all leases
+# Only after confirming the client is gone:
+clear ip dhcp binding <IP>           # Clear that client's automatic binding
 
 # Configure pool
 Router(config)# ip dhcp pool POOL1
