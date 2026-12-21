@@ -166,14 +166,13 @@ python src/orchestrator.py --all --use-openai
 ```env
 LLM_PROVIDER=groq
 GROQ_API_KEY=gsk_...
-GROQ_MODEL=llama-3.1-405b-reasoning
+GROQ_MODEL=llama-3.3-70b-versatile
 LLM_TEMPERATURE=0.3
 ```
 
-**Groq Models:**
-- `llama-3.1-405b-reasoning` ⭐ (Recommended: best reasoning)
-- `llama-3.1-70b-versatile` (Fast, good quality)
-- `mixtral-8x7b-32768` (Fastest, lower quality)
+**Groq model:** `llama-3.3-70b-versatile` is the project default. Check
+[Groq's current model list](https://console.groq.com/docs/models) for available
+IDs and account access.
 
 ---
 
@@ -321,7 +320,7 @@ LLM_API_BASE=https://api.openai.com/v1
 
 # Groq Configuration
 GROQ_API_KEY=gsk_...
-GROQ_MODEL=llama-3.1-405b-reasoning
+GROQ_MODEL=llama-3.3-70b-versatile
 
 # Common
 LLM_TEMPERATURE=0.3              # 0.0=deterministic, 1.0=creative

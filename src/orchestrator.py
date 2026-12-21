@@ -25,7 +25,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +61,41 @@ def _build_llm_client(use_openai: bool, use_live_llm: bool) -> Any:
     if use_openai or use_live_llm:
         return create_llm_client()
     return MockLLMClient()
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
+def _process_all_cases(
+    cases: List[Any],
+    process_case: Callable[[Any], None],
+) -> int:
+    failed_case_ids = []
+    for case in cases:
+        try:
+            process_case(case)
+        except Exception as exc:
+            case_id = getattr(case, "case_id", "unknown")
+            failed_case_ids.append(str(case_id))
+            print(
+                f"Case {case_id} failed ({type(exc).__name__}); continuing.",
+                file=sys.stderr,
+            )
+
+    if failed_case_ids:
+        print(
+            "Batch completed with failures: " + ", ".join(failed_case_ids),
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def _phase5_model_metadata(
@@ -132,6 +167,12 @@ def main():
         choices=("vector", "bm25", "hybrid"),
         default="hybrid",
         help="Choose vector, BM25, or hybrid retrieval (default: hybrid)",
+    )
+    parser.add_argument(
+        "--retrieval-k",
+        type=_positive_int,
+        default=5,
+        help="Number of similar cases and knowledge chunks to pass to diagnosis (default: 5)",
     )
     parser.add_argument(
         "--query-rewrite",
@@ -244,6 +285,7 @@ def main():
             "case_id": case_obj.case_id,
             "queries": [],
             "retrieval_mode": retriever.search_mode,
+            "retrieval_k": args.retrieval_k,
             "config_flags": {
                 "query_rewrite": args.query_rewrite,
                 "rerank_requested": args.rerank,
@@ -314,7 +356,7 @@ def main():
             retrieval = rag_integration.retrieve_for_case(
                 case_obj,
                 rule_results_local,
-                k=5,
+                k=args.retrieval_k,
                 threshold=0.0,
             )
             run_record["retrieval_latency_ms"] = retrieval.search_time_ms
@@ -449,14 +491,14 @@ def main():
 
     # Decide single or batch
     if args.all:
-        for c in all_cases:
-            process_case(c)
+        return _process_all_cases(all_cases, process_case)
     else:
         if not args.case:
             raise ValueError("Provide --case CASE_ID or use --all to process every case.")
         print(f"Loading case {args.case} from {cases_csv}")
         case = load_case_from_csv(args.case, cases_csv)
         process_case(case)
+    return 0
 
 
 if __name__ == "__main__":

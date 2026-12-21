@@ -302,16 +302,41 @@ Quality or latency gate failures also return `1`. Reports are written to
 `reports\phase7_regression_report.md`; `--out-dir` can select a subdirectory
 under the gitignored `reports\` directory.
 
+### Local operational monitoring dashboard
+
+Run the standard-library dashboard from the project root:
+
+```powershell
+python src\dashboard.py
+python src\dashboard.py --port 8502
+python src\dashboard.py --once
+```
+
+It binds to `127.0.0.1` by default and provides a read-only overview at `/`,
+live JSON metrics at `/api/overview`, and Phase 7 comparisons at
+`/api/regression`. It reads Phase 5 JSONL logs and reuses the Phase 6 analysis,
+Phase 7 regression gate, and pre-flight scanner; temporary reports are removed
+after each request. Use `--runs-path` and `--reviews-path` to select alternate
+logs. Mock and ineligible runs are excluded from KPIs by default; the dashboard
+has an opt-in inclusion toggle. `.env` is loaded using the same standard-library
+loader as the orchestrator, but only safe provider/model names and `.env`
+presence are displayed—API keys and secret values are redacted from responses.
+The latency split shows retrieval versus the remaining end-to-end time; the
+logs do not separately measure LLM generation latency.
+
 ---
 
-## Phase 8 — Dashboard
+## Phase 8 — Case Review Dashboard
 
-Streamlit app showing:
+The existing Streamlit case-review dashboard shows:
 - Issue type distribution
 - Severity breakdown
 - Accepted/Edited/Rejected counts
 - AI vs human agreement percentage
 - Rule-check results
+
+The local operational monitor described above is a separate dashboard for
+Phase 5–7 run health, security scanning, cohort comparison, and triage.
 
 ---
 
@@ -358,6 +383,13 @@ python src\orchestrator.py --case C001 --use-live-llm
 `--use-openai` remains available for compatibility and now delegates to the
 provider selected by `LLM_PROVIDER`; set `LLM_PROVIDER=openai` when OpenAI is
 the intended provider. The default run still uses the deterministic mock.
+To process every case with a live provider, use
+`python src\orchestrator.py --all --use-live-llm --retrieval-mode hybrid`.
+The batch continues after an individual case error, reports failed case IDs,
+and exits with status `1` if any case failed.
+If the provider reports that the prompt exceeds its token limit, reduce
+retrieved context with `--retrieval-k 3` (the default is `5`), for example:
+`python src\orchestrator.py --case C025 --use-live-llm --retrieval-mode hybrid --retrieval-k 3`.
 
 The current provider prompt contains the active case ID, symptom, topology,
 show-command output (including the observed configuration excerpt), rule

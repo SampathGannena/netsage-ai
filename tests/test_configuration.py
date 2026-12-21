@@ -1,7 +1,13 @@
+import argparse
 import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+from openai import BadRequestError
+import pytest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +60,37 @@ def test_dotenv_loader_silently_ignores_missing_file(tmp_path, monkeypatch):
     assert "MISSING_ENV_FILE_VALUE" not in os.environ
 
 
+def test_batch_continues_after_case_failure_and_returns_failure_status(capsys):
+    cases = [
+        SimpleNamespace(case_id="C001"),
+        SimpleNamespace(case_id="C002"),
+        SimpleNamespace(case_id="C003"),
+    ]
+    processed = []
+
+    def process_case(case):
+        processed.append(case.case_id)
+        if case.case_id == "C002":
+            raise ValueError("invalid model output")
+
+    result = orchestrator._process_all_cases(cases, process_case)
+    output = capsys.readouterr()
+
+    assert processed == ["C001", "C002", "C003"]
+    assert result == 1
+    assert "Case C002 failed (ValueError); continuing." in output.err
+    assert "Batch completed with failures: C002" in output.err
+    assert "invalid model output" not in output.err
+
+
+def test_retrieval_k_requires_a_positive_integer():
+    assert orchestrator._positive_int("3") == 3
+    with pytest.raises(argparse.ArgumentTypeError):
+        orchestrator._positive_int("0")
+    with pytest.raises(argparse.ArgumentTypeError):
+        orchestrator._positive_int("many")
+
+
 def test_dotenv_groq_config_routes_legacy_and_neutral_flags_without_network(
     tmp_path, monkeypatch, capsys
 ):
@@ -92,6 +129,141 @@ def test_dotenv_groq_config_routes_legacy_and_neutral_flags_without_network(
         MockLLMClient,
     )
     assert capsys.readouterr().out == ""
+
+
+def test_groq_client_uses_current_default_model_without_network(monkeypatch):
+    for key in ("GROQ_MODEL", "LLM_MODEL", "GROQ_API_KEY", "LLM_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "test-only-not-a-real-key")
+
+    client = GroqLLMClient()
+
+    assert client.model == "llama-3.3-70b-versatile"
+
+
+def test_groq_generate_requests_json_object_mode(monkeypatch):
+    client = GroqLLMClient(api_key="test-only-not-a-real-key")
+    request = {}
+
+    def fake_create(**kwargs):
+        request.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content='{"root_cause":"test"}')
+                )
+            ]
+        )
+
+    monkeypatch.setattr(client.client.chat.completions, "create", fake_create)
+
+    result = client.generate("diagnosis prompt", "return JSON")
+
+    assert result == '{"root_cause":"test"}'
+    assert request["response_format"] == {"type": "json_object"}
+    assert request["max_completion_tokens"] == 1024
+
+
+def test_groq_uses_strict_schema_for_supported_models(monkeypatch):
+    client = GroqLLMClient(
+        api_key="test-only-not-a-real-key",
+        model="openai/gpt-oss-120b",
+    )
+    request = {}
+
+    def fake_create(**kwargs):
+        request.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content='{"confidence":0.9}')
+                )
+            ]
+        )
+
+    monkeypatch.setattr(client.client.chat.completions, "create", fake_create)
+
+    client.generate("diagnosis prompt", "return JSON")
+
+    response_format = request["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+    schema = response_format["json_schema"]["schema"]
+    assert schema["properties"]["confidence"]["type"] == "number"
+    assert "confidence" in schema["required"]
+    assert schema["additionalProperties"] is False
+
+
+def test_groq_retries_json_validation_failure_once(monkeypatch):
+    client = GroqLLMClient(api_key="test-only-not-a-real-key")
+    response = httpx.Response(
+        400,
+        request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"),
+    )
+    validation_error = BadRequestError(
+        "JSON validation failed",
+        response=response,
+        body={"error": {"code": "json_validate_failed"}},
+    )
+    requests = []
+
+    def fake_create(**kwargs):
+        requests.append(kwargs)
+        if len(requests) == 1:
+            raise validation_error
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content='{"confidence":0.9}')
+                )
+            ]
+        )
+
+    monkeypatch.setattr(client.client.chat.completions, "create", fake_create)
+
+    result = client.generate("diagnosis prompt", "return JSON")
+
+    assert result == '{"confidence":0.9}'
+    assert len(requests) == 2
+    assert requests[1]["temperature"] == 0.0
+    assert "unquoted JSON number" in requests[1]["messages"][0]["content"]
+
+
+def test_groq_strict_mode_falls_back_to_json_object_once(monkeypatch):
+    client = GroqLLMClient(
+        api_key="test-only-not-a-real-key",
+        model="openai/gpt-oss-20b",
+    )
+    response = httpx.Response(
+        400,
+        request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"),
+    )
+    validation_error = BadRequestError(
+        "JSON validation failed",
+        response=response,
+        body={"error": {"code": "json_validate_failed"}},
+    )
+    requests = []
+
+    def fake_create(**kwargs):
+        requests.append(kwargs)
+        if len(requests) == 1:
+            raise validation_error
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content='{"confidence":0.9}')
+                )
+            ]
+        )
+
+    monkeypatch.setattr(client.client.chat.completions, "create", fake_create)
+
+    client.generate("diagnosis prompt", "return JSON")
+
+    assert requests[0]["response_format"]["type"] == "json_schema"
+    assert requests[1]["response_format"] == {"type": "json_object"}
+    assert len(requests) == 2
 
 
 def test_phase5_metadata_and_jsonl_use_resolved_live_provider_without_key(

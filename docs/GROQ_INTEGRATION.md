@@ -5,7 +5,7 @@ This document explains how to use Groq as your LLM provider for NetSage AI netwo
 ## Why Groq?
 
 - ⚡ **10-50x faster inference** than OpenAI GPT-4
-- 🧠 **Strong reasoning** with Llama 3.1 405B model
+- 🧠 **Strong reasoning** with currently supported Groq models
 - 💰 **Cost-effective** compared to enterprise LLM providers
 - 🔌 **OpenAI-compatible API** (easy drop-in replacement)
 
@@ -33,8 +33,8 @@ Update your `.env` file:
 LLM_PROVIDER=groq
 GROQ_API_KEY=your_actual_groq_api_key_here
 
-# Choose a model (optional, defaults to llama-3.1-405b-reasoning)
-GROQ_MODEL=llama-3.1-405b-reasoning
+# Choose a model (optional, defaults to llama-3.3-70b-versatile)
+GROQ_MODEL=llama-3.3-70b-versatile
 
 # Adjust temperature if needed (0.0 = deterministic, 1.0 = creative)
 LLM_TEMPERATURE=0.2
@@ -42,30 +42,22 @@ LLM_TEMPERATURE=0.2
 
 ## Model Selection for NetSage
 
-### Recommended: **Llama 3.1 405B Reasoning** ⭐
+### Default: **Llama 3.3 70B Versatile**
 ```env
-GROQ_MODEL=llama-3.1-405b-reasoning
+GROQ_MODEL=llama-3.3-70b-versatile
 ```
-- Best reasoning for complex network diagnostics
-- Reliable JSON output
-- Handles multi-layered OSI issues well
-- Inference: ~10-20s per diagnosis
+This model is listed in Groq's production model catalog. Model access and
+availability can change; confirm the model ID in
+[Groq's current model list](https://console.groq.com/docs/models) and use a
+model enabled for your account.
 
-### Alternative: **Llama 3.1 70B Versatile** (Speed/Quality Balance)
-```env
-GROQ_MODEL=llama-3.1-70b-versatile
-```
-- Good quality at faster inference
-- Reliable for standard network issues
-- Inference: ~2-5s per diagnosis
-
-### Not Recommended: **Mixtral 8x7B** (Speed Only)
-```env
-GROQ_MODEL=mixtral-8x7b-32768
-```
-- Fastest but less reliable
-- May hallucinate on edge cases
-- Only use if speed is critical
+Groq JSON Object Mode is best-effort. The client requests strict JSON Schema
+output automatically for `openai/gpt-oss-20b` and `openai/gpt-oss-120b`; use
+one only if it is available to your account. For other models, a
+`json_validate_failed` response triggers one corrective retry at temperature
+0, falling back to JSON Object Mode if strict schema output failed. This can
+incur an additional inference charge; diagnosis schema validation still runs
+locally before a result is accepted.
 
 ## Code Usage Examples
 
@@ -82,7 +74,7 @@ diagnoser = StructuredDiagnoser(llm_client=llm_client)
 llm_client = create_llm_client(
     provider="groq",
     api_key="your_groq_api_key",
-    model="llama-3.1-405b-reasoning"
+    model="llama-3.3-70b-versatile"
 )
 diagnoser = StructuredDiagnoser(llm_client=llm_client)
 
@@ -91,7 +83,7 @@ from netsage_ai.src.ai.diagnoser import GroqLLMClient
 
 groq_client = GroqLLMClient(
     api_key="your_groq_api_key",
-    model="llama-3.1-405b-reasoning"
+    model="llama-3.3-70b-versatile"
 )
 diagnoser = StructuredDiagnoser(llm_client=groq_client)
 ```
