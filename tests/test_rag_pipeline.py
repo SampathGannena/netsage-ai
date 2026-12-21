@@ -451,9 +451,49 @@ def test_retrieval_evaluator_reports_recall_and_mrr_by_corpus():
     )
 
     assert metrics["case_recall_at_k"] == 1.0
+    assert metrics["case_hit_at_k"] == 1.0
     assert metrics["case_mrr"] == 1.0
     assert metrics["knowledge_recall_at_k"] == 1.0
+    assert metrics["knowledge_hit_at_k"] == 1.0
     assert metrics["knowledge_mrr"] == 1.0
+
+
+def test_retrieval_evaluator_separates_chunk_recall_from_query_hit_rate():
+    chunks = [
+        KnowledgeChunk(
+            chunk_id=f"relevant-{index}",
+            source_path="guide.md",
+            title="Network Guide",
+            section="Shared Evidence",
+            content="shared network evidence",
+        )
+        for index in range(3)
+    ]
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        knowledge_chunks=chunks,
+        use_faiss=False,
+        search_mode="vector",
+    )
+
+    metrics = evaluate_retrieval(
+        retriever,
+        [
+            RetrievalEvaluationQuery(
+                query_text="shared network evidence",
+                relevant_chunk_ids={chunk.chunk_id for chunk in chunks},
+            )
+        ],
+        k=2,
+    )
+
+    assert np.isclose(metrics["knowledge_recall_at_k"], 2 / 3)
+    assert metrics["knowledge_hit_at_k"] == 1.0
+    source_metrics = metrics["knowledge_per_source"]["guide.md"]
+    assert np.isclose(source_metrics["recall_at_k"], 2 / 3)
+    assert source_metrics["hit_at_k"] == 1.0
+    assert source_metrics["labeled_chunk_count"] == 3.0
+    assert source_metrics["found_chunk_count"] == 2.0
 
 
 def test_saved_index_round_trips_and_checks_embedding_model(tmp_path):

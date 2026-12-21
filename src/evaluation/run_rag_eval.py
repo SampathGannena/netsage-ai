@@ -189,6 +189,17 @@ def run_dev_evaluation(
         "diagnosis_query_count": len(diagnosis_queries),
         "retrieval_only_query_count": len(dev_queries) - len(diagnosis_queries),
         "knowledge_recall_at_5": retrieval_metrics["knowledge_recall_at_k"],
+        "knowledge_hit_at_5": retrieval_metrics["knowledge_hit_at_k"],
+        "knowledge_mean_query_recall_at_5": retrieval_metrics[
+            "knowledge_mean_query_recall_at_k"
+        ],
+        "knowledge_labeled_chunk_count": retrieval_metrics[
+            "knowledge_relevant_chunk_count"
+        ],
+        "knowledge_found_chunk_count": retrieval_metrics[
+            "knowledge_found_chunk_count"
+        ],
+        "knowledge_per_source_at_5": retrieval_metrics["knowledge_per_source"],
         "knowledge_mrr": retrieval_metrics["knowledge_mrr"],
         "first_relevant_ranks": first_relevant_ranks,
         "source_first_relevant_ranks": source_first_relevant_ranks,
