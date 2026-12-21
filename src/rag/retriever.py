@@ -219,6 +219,77 @@ class CaseRetriever:
             retrieved_knowledge=retrieved_knowledge,
         )
 
+    def retrieve_many(
+        self,
+        query_texts: Sequence[str],
+        k: int = 5,
+        threshold: float = 0.0,
+        exclude_ids: Optional[Set[str]] = None,
+    ) -> RetrievalResult:
+        """Retrieve for several queries and fuse each ranked corpus with RRF."""
+        if not query_texts:
+            raise ValueError("At least one query is required")
+        if any(not query.strip() for query in query_texts):
+            raise ValueError("query_texts must not contain empty queries")
+        if len(query_texts) == 1:
+            return self.retrieve(
+                query_texts[0],
+                k=k,
+                threshold=threshold,
+                exclude_ids=exclude_ids,
+            )
+
+        started = time.perf_counter()
+        excluded = set(exclude_ids or set())
+        candidate_limit = max(k, RRF_CANDIDATE_DEPTH)
+        results = [
+            self.retrieve(
+                query,
+                k=candidate_limit,
+                threshold=threshold,
+                exclude_ids=excluded,
+            )
+            for query in query_texts
+        ]
+        knowledge_index_by_id = {
+            chunk.chunk_id: index
+            for index, chunk in enumerate(self.knowledge_chunks)
+        }
+        case_rankings = [
+            [
+                (self.case_id_to_index[item.case.case_id], item.similarity_score)
+                for item in result.retrieved_cases
+            ]
+            for result in results
+        ]
+        knowledge_rankings = [
+            [
+                (knowledge_index_by_id[item.chunk.chunk_id], item.similarity_score)
+                for item in result.retrieved_knowledge
+            ]
+            for result in results
+        ]
+        case_matches = self._reciprocal_rank_fusion(*case_rankings, limit=k)
+        knowledge_matches = self._reciprocal_rank_fusion(
+            *knowledge_rankings, limit=k
+        )
+        retrieved_cases = [
+            RetrievedCase(self.cases[index], float(score), rank)
+            for rank, (index, score) in enumerate(case_matches, start=1)
+        ]
+        retrieved_knowledge = [
+            RetrievedKnowledge(self.knowledge_chunks[index], float(score), rank)
+            for rank, (index, score) in enumerate(knowledge_matches, start=1)
+        ]
+        return RetrievalResult(
+            query_case_id="QUERY",
+            query_text=query_texts[0][:100],
+            retrieved_cases=retrieved_cases,
+            total_retrieved=len(retrieved_cases) + len(retrieved_knowledge),
+            search_time_ms=(time.perf_counter() - started) * 1000,
+            retrieved_knowledge=retrieved_knowledge,
+        )
+
     def retrieve_by_case_id(
         self,
         case_id: str,

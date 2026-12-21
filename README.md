@@ -187,12 +187,22 @@ python src\evaluation\run_rag_eval.py --retriever faiss --search-mode hybrid --o
 python src\evaluation\run_rag_eval.py --retriever numpy --search-mode hybrid --output outputs\retrieval_dev_numpy_hybrid.json
 ```
 
-The reports include full relevant-chunk ranks, first-relevant ranks by source,
-and top-five retrieval latency. Retrieval-only queries do not require a case
-ID; diagnosis metrics are calculated only for case-linked queries. The hybrid
-mode uses BM25 and Reciprocal Rank Fusion with `k=60`. Use
+The reports include full relevant-chunk ranks, per-source metrics, and
+top-five retrieval latency. `Recall@5` is the fraction of labeled relevant
+chunks found; `Hit@5` is the fraction of labeled queries with at least one
+relevant chunk in the top five. Both are reported overall and per source.
+Retrieval-only queries do not require a case ID; diagnosis metrics are
+calculated only for case-linked queries. The hybrid mode uses BM25 and
+Reciprocal Rank Fusion with `k=60`. Use
 `src\orchestrator.py` for diagnosis; hybrid retrieval is the default, and
 `--retrieval-mode vector` or `--retrieval-mode bm25` selects an alternative.
+The optional `--query-rewrite` flag deterministically adds deduplicated
+symptom, topology, observed-command, configuration, and failed-rule queries;
+it retains the original evidence query and fuses results with RRF. It makes no
+LLM calls, and exclusions apply to each query. Ad-hoc queries D5-D30 bypass
+case query rewriting. The dev report compares before/after ranks for D1-D4.
+Query rewriting remains disabled by default because none of those four labeled
+chunks improved in rank; four queries are too few to prove a benefit.
 The run uses the real sentence-transformer embedder and offline `MockLLMClient`;
 diagnosis accuracy is the existing heuristic, not human-judged accuracy. The
 frozen test split is deliberately not run by this command.

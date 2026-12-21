@@ -16,14 +16,20 @@ from rules.models import AllRulesResult, RuleCheckStatus
 class RAGIntegration:
     """Integrate rule checker results with RAG retrieval."""
     
-    def __init__(self, retriever: CaseRetriever):
+    def __init__(
+        self,
+        retriever: CaseRetriever,
+        query_rewrite: bool = False,
+    ):
         """
         Initialize integration.
         
         Args:
             retriever: CaseRetriever instance
+            query_rewrite: Retrieve with focused evidence and rule-failure queries.
         """
         self.retriever = retriever
+        self.query_rewrite = query_rewrite
     
     def build_query_from_rules(self, rule_results: AllRulesResult) -> str:
         """
@@ -85,6 +91,18 @@ class RAGIntegration:
         exclude_ids = self._exclusion_ids(active_case, lab_ids)
         if rule_results.case_id:
             exclude_ids.add(rule_results.case_id)
+        if self.query_rewrite:
+            focused_queries = [
+                f"{result.rule_name}: {result.evidence}"
+                for result in rule_results.results
+                if result.status == RuleCheckStatus.FAIL
+            ]
+            return self.retriever.retrieve_many(
+                self._deduplicate_queries([query, *focused_queries]),
+                k=k,
+                threshold=threshold,
+                exclude_ids=exclude_ids or None,
+            )
         return self.retriever.retrieve(
             query,
             k=k,
@@ -101,6 +119,28 @@ class RAGIntegration:
         lab_ids: Optional[Set[str]] = None,
     ) -> RetrievalResult:
         """Retrieve with observed case evidence and failed-rule signals."""
+        queries = self.build_queries_for_case(case, rule_results)
+        exclude_ids = self._exclusion_ids(case, lab_ids)
+        if self.query_rewrite:
+            return self.retriever.retrieve_many(
+                queries,
+                k=k,
+                threshold=threshold,
+                exclude_ids=exclude_ids,
+            )
+        return self.retriever.retrieve(
+            queries[0],
+            k=k,
+            threshold=threshold,
+            exclude_ids=exclude_ids,
+        )
+
+    def build_queries_for_case(
+        self,
+        case: CaseData,
+        rule_results: AllRulesResult,
+    ) -> List[str]:
+        """Build the original evidence query plus deduplicated focused queries."""
         query_parts = [case.to_embedding_text()]
         failed_rules = [
             result
@@ -110,11 +150,46 @@ class RAGIntegration:
         query_parts.extend(
             f"{result.rule_name}: {result.evidence}" for result in failed_rules
         )
+        original_query = "\n".join(query_parts)
+        if not self.query_rewrite:
+            return [original_query]
+
+        focused_queries = [
+            case.symptom,
+            case.topology_note,
+            case.show_outputs,
+            case.config_snippet,
+            *(
+                f"{result.rule_name}: {result.evidence}"
+                for result in failed_rules
+            ),
+        ]
+        return self._deduplicate_queries([original_query, *focused_queries])
+
+    @staticmethod
+    def _deduplicate_queries(queries: List[str]) -> List[str]:
+        unique_queries = []
+        seen = set()
+        for query in queries:
+            normalized = " ".join(query.split()).casefold()
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                unique_queries.append(query)
+        return unique_queries
+
+    def retrieve_ad_hoc(
+        self,
+        query_text: str,
+        k: int = 5,
+        threshold: float = 0.0,
+        exclude_ids: Optional[Set[str]] = None,
+    ) -> RetrievalResult:
+        """Retrieve an ad-hoc query unchanged, without case query rewriting."""
         return self.retriever.retrieve(
-            "\n".join(query_parts),
+            query_text,
             k=k,
             threshold=threshold,
-            exclude_ids=self._exclusion_ids(case, lab_ids),
+            exclude_ids=exclude_ids,
         )
 
     @staticmethod

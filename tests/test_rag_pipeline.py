@@ -14,7 +14,7 @@ from rag.evaluation import RetrievalEvaluationQuery, evaluate_retrieval
 from rag.ingest import CaseIngestor
 from rag.integration import RAGIntegration
 from rag.knowledge import KnowledgeIngestor
-from rag.models import CaseData, KnowledgeChunk
+from rag.models import CaseData, KnowledgeChunk, RetrievedKnowledge, RetrievalResult
 from rag.bm25 import tokenize_network_text
 from rag.retriever import CaseRetriever
 from rules.models import AllRulesResult, RuleCheckStatus, RuleResult
@@ -136,6 +136,15 @@ def test_rules_only_retrieval_excludes_active_case_and_lab_before_top_k():
         active_case=current,
         lab_ids={"LAB-001"},
     )
+    rewritten_rules_result = RAGIntegration(
+        retriever,
+        query_rewrite=True,
+    ).retrieve_similar_to_rules(
+        rules,
+        k=1,
+        active_case=current,
+        lab_ids={"LAB-001"},
+    )
     context = integration.get_recommendation_context(
         rules,
         k=1,
@@ -162,9 +171,188 @@ def test_rules_only_retrieval_excludes_active_case_and_lab_before_top_k():
         for item in backward_compatible_result.retrieved_cases
     )
     assert all(
+        item.case.case_id != "C001"
+        for item in rewritten_rules_result.retrieved_cases
+    )
+    assert all(
         item.chunk.case_id != "C001"
         for item in backward_compatible_result.retrieved_knowledge
     )
+    assert all(
+        item.chunk.case_id not in {"C001", "LAB-001"}
+        for item in rewritten_rules_result.retrieved_knowledge
+    )
+
+
+def test_case_query_rewrite_keeps_original_and_deduplicates_focused_queries():
+    case = make_case("C001", "same observed evidence", "Expected fault")
+    case.show_outputs = "same observed evidence"
+    case.config_snippet = " SAME OBSERVED EVIDENCE "
+    rules = AllRulesResult(
+        case_id="C001",
+        total_rules=2,
+        passed=0,
+        failed=1,
+        unknown=1,
+        results=[
+            RuleResult(
+                rule_name="missing_vlan_check",
+                status=RuleCheckStatus.FAIL,
+                evidence="same observed evidence",
+            ),
+            RuleResult(
+                rule_name="missing_route_check",
+                status=RuleCheckStatus.UNKNOWN,
+                evidence="Do not include unknown checks as failure queries.",
+            ),
+        ],
+    )
+    retriever = CaseRetriever(MockEmbedder())
+    baseline = RAGIntegration(retriever, query_rewrite=False)
+    rewritten = RAGIntegration(retriever, query_rewrite=True)
+
+    assert RAGIntegration(retriever).query_rewrite is False
+    original_query = (
+        f"{case.to_embedding_text()}\n"
+        "missing_vlan_check: same observed evidence"
+    )
+    queries = rewritten.build_queries_for_case(case, rules)
+
+    assert baseline.build_queries_for_case(case, rules) == [original_query]
+    assert queries[0] == original_query
+    assert queries.count("same observed evidence") == 1
+    assert "missing_vlan_check: same observed evidence" in queries
+    assert not any("missing_route_check" in query for query in queries)
+    assert "Expected fault" not in "\n".join(queries)
+    normalized_queries = [" ".join(query.split()).casefold() for query in queries]
+    assert len(normalized_queries) == len(set(normalized_queries))
+
+
+def test_rewritten_case_retrieval_excludes_active_case_and_lab_for_every_query():
+    current = make_case("C001", "needle marker route", "Active fault")
+    other = make_case("C002", "needle marker route fallback", "Other fault")
+    active_case_chunk = KnowledgeChunk(
+        chunk_id="active-case-lab",
+        source_path="packet_tracer/labs/C001.md",
+        title="Active case lab",
+        section="VLAN",
+        content="needle marker route",
+        case_id="C001",
+    )
+    active_lab_chunk = KnowledgeChunk(
+        chunk_id="active-lab",
+        source_path="packet_tracer/labs/LAB-001.md",
+        title="Active lab",
+        section="VLAN",
+        content="needle marker route",
+        case_id="LAB-001",
+    )
+    general_chunk = KnowledgeChunk(
+        chunk_id="general-guide",
+        source_path="vlan_guide.md",
+        title="VLAN Guide",
+        section="General",
+        content="General VLAN troubleshooting checks and verification commands",
+    )
+    rules = AllRulesResult(
+        case_id=current.case_id,
+        total_rules=1,
+        passed=0,
+        failed=1,
+        unknown=0,
+        results=[
+            RuleResult(
+                rule_name="missing_vlan_check",
+                status=RuleCheckStatus.FAIL,
+                evidence="needle marker route",
+            )
+        ],
+    )
+
+    for use_faiss in (False, True):
+        for search_mode in ("vector", "bm25", "hybrid"):
+            retriever = CaseRetriever(
+                MockEmbedder(),
+                [current, other],
+                [active_case_chunk, active_lab_chunk, general_chunk],
+                use_faiss=use_faiss,
+                search_mode=search_mode,
+            )
+            result = RAGIntegration(
+                retriever,
+                query_rewrite=True,
+            ).retrieve_for_case(
+                current,
+                rules,
+                k=1,
+                lab_ids={"LAB-001"},
+            )
+
+            assert result.retrieved_cases
+            assert result.retrieved_knowledge
+            assert all(
+                item.case.case_id != "C001"
+                for item in result.retrieved_cases
+            )
+            assert all(
+                item.chunk.case_id not in {"C001", "LAB-001"}
+                for item in result.retrieved_knowledge
+            )
+
+
+def test_ad_hoc_dev_queries_d5_to_d30_are_unchanged_by_case_query_rewrite():
+    dataset = json.loads(
+        (PROJECT_ROOT / "data" / "retrieval_eval.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    ad_hoc_queries = [
+        item
+        for item in dataset["dev"]
+        if 5 <= int(item["query_id"][1:].split("-")[0]) <= 30
+    ]
+    cases = CaseIngestor.load_cases(str(PROJECT_ROOT / "data" / "cases.csv"))
+    chunks = KnowledgeIngestor.load_project_chunks(str(PROJECT_ROOT))
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        cases,
+        chunks,
+        use_faiss=False,
+        search_mode="hybrid",
+    )
+    baseline = RAGIntegration(retriever, query_rewrite=False)
+    rewritten = RAGIntegration(retriever, query_rewrite=True)
+
+    assert len(ad_hoc_queries) == 26
+    for item in ad_hoc_queries:
+        exclude_ids = (
+            {item["case_id"]} if item.get("case_id") is not None else set()
+        )
+        before = baseline.retrieve_ad_hoc(
+            item["query_text"],
+            k=5,
+            exclude_ids=exclude_ids,
+        )
+        after = rewritten.retrieve_ad_hoc(
+            item["query_text"],
+            k=5,
+            exclude_ids=exclude_ids,
+        )
+
+        assert [
+            (match.case.case_id, match.similarity_score)
+            for match in before.retrieved_cases
+        ] == [
+            (match.case.case_id, match.similarity_score)
+            for match in after.retrieved_cases
+        ]
+        assert [
+            (match.chunk.chunk_id, match.similarity_score)
+            for match in before.retrieved_knowledge
+        ] == [
+            (match.chunk.chunk_id, match.similarity_score)
+            for match in after.retrieved_knowledge
+        ]
 
 
 def test_markdown_chunks_are_bounded_and_retrieval_preserves_citations():
@@ -279,6 +467,58 @@ def test_rrf_uses_k_60_and_rewards_consensus():
 
     assert fused[0][0] == 1
     assert np.isclose(fused[0][1], (1 / 62) + (1 / 61))
+
+
+def test_retrieve_many_fuses_rankings_with_rrf_and_repeats_exclusions(monkeypatch):
+    chunks = [
+        KnowledgeChunk(
+            chunk_id=chunk_id,
+            source_path="guide.md",
+            title=chunk_id,
+            section="Shared",
+            content=chunk_id,
+        )
+        for chunk_id in ("A", "B", "C")
+    ]
+    chunk_by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    retriever = CaseRetriever(
+        MockEmbedder(),
+        knowledge_chunks=chunks,
+        use_faiss=False,
+        search_mode="vector",
+    )
+    ranks = {
+        "query one": ("A", "B", "C"),
+        "query two": ("B", "A", "C"),
+        "query three": ("B", "C", "A"),
+    }
+    calls = []
+
+    def retrieve_stub(query_text, k, threshold, exclude_ids):
+        calls.append((query_text, set(exclude_ids or set()), k))
+        matches = [
+            RetrievedKnowledge(chunk_by_id[chunk_id], 1.0, rank)
+            for rank, chunk_id in enumerate(ranks[query_text][:k], 1)
+        ]
+        return RetrievalResult(
+            query_case_id="QUERY",
+            query_text=query_text,
+            retrieved_cases=[],
+            total_retrieved=len(matches),
+            retrieved_knowledge=matches,
+        )
+
+    monkeypatch.setattr(retriever, "retrieve", retrieve_stub)
+    result = retriever.retrieve_many(
+        list(ranks),
+        k=1,
+        exclude_ids={"C001", "LAB-001"},
+    )
+
+    assert result.retrieved_knowledge[0].chunk.chunk_id == "B"
+    assert calls == [
+        (query, {"C001", "LAB-001"}, 60) for query in ranks
+    ]
 
 
 def test_all_retrieval_modes_exclude_active_case_and_lab_before_top_k():

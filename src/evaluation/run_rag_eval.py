@@ -29,6 +29,7 @@ def run_dev_evaluation(
     output_path: Path,
     use_faiss: Optional[bool] = None,
     search_mode: str = "vector",
+    query_rewrite: bool = False,
 ) -> Dict[str, Any]:
     dataset_path = PROJECT_ROOT / "data" / "retrieval_eval.json"
     dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
@@ -50,6 +51,7 @@ def run_dev_evaluation(
         search_mode=search_mode,
     )
     index_build_ms = (time.perf_counter() - index_started) * 1000
+    integration = RAGIntegration(retriever, query_rewrite=query_rewrite)
 
     retrieval_queries = [
         RetrievalEvaluationQuery(
@@ -69,7 +71,7 @@ def run_dev_evaluation(
         exclude_ids = (
             {item["case_id"]} if item.get("case_id") is not None else set()
         )
-        top_k_result = retriever.retrieve(
+        top_k_result = integration.retrieve_ad_hoc(
             item["query_text"],
             k=5,
             threshold=0.0,
@@ -83,7 +85,7 @@ def run_dev_evaluation(
             chunk_id: rank for rank, chunk_id in enumerate(top_k_ids, start=1)
         }
 
-        full_result = retriever.retrieve(
+        full_result = integration.retrieve_ad_hoc(
             item["query_text"],
             k=len(knowledge_chunks),
             threshold=0.0,
@@ -147,10 +149,16 @@ def run_dev_evaluation(
             }
         )
 
-    integration = RAGIntegration(retriever)
     diagnoser = StructuredDiagnoser(llm_client=MockLLMClient())
     rule_engine = RuleEngine()
     evaluator = Evaluator()
+    query_rewrite_comparison = _evaluate_case_query_rewrite(
+        dev_queries,
+        cases_by_id,
+        knowledge_chunks,
+        retriever,
+        rule_engine,
+    )
     latencies_ms: List[float] = []
     diagnosis_results = []
 
@@ -185,6 +193,8 @@ def run_dev_evaluation(
         "generator": "MockLLMClient (offline; not a production LLM baseline)",
         "retriever_type": retriever.get_stats()["retriever_type"],
         "search_mode": search_mode,
+        "query_rewrite_enabled": query_rewrite,
+        "query_rewrite_method": "Deterministic evidence extraction; no LLM calls.",
         "query_count": len(dev_queries),
         "diagnosis_query_count": len(diagnosis_queries),
         "retrieval_only_query_count": len(dev_queries) - len(diagnosis_queries),
@@ -201,6 +211,7 @@ def run_dev_evaluation(
         ],
         "knowledge_per_source_at_5": retrieval_metrics["knowledge_per_source"],
         "knowledge_mrr": retrieval_metrics["knowledge_mrr"],
+        "case_query_rewrite_comparison": query_rewrite_comparison,
         "first_relevant_ranks": first_relevant_ranks,
         "source_first_relevant_ranks": source_first_relevant_ranks,
         "missed_query_ids": [
@@ -246,12 +257,108 @@ def run_dev_evaluation(
             "Diagnosis accuracy uses the existing lexical heuristic and mock generator.",
             "Latency excludes real external LLM inference.",
             "Frozen test data was not evaluated.",
+            "Query rewrite comparison covers only four case-linked dev queries; this is too few to prove a benefit.",
         ],
     }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
+
+
+def _evaluate_case_query_rewrite(
+    dev_queries: List[Dict[str, Any]],
+    cases_by_id: Dict[str, Any],
+    knowledge_chunks: List[Any],
+    retriever: CaseRetriever,
+    rule_engine: RuleEngine,
+) -> List[Dict[str, Any]]:
+    """Compare single-query and rewritten retrieval for case-linked dev labels."""
+    baseline = RAGIntegration(retriever, query_rewrite=False)
+    rewritten = RAGIntegration(retriever, query_rewrite=True)
+    chunk_by_id = {chunk.chunk_id: chunk for chunk in knowledge_chunks}
+    comparisons = []
+
+    for item in dev_queries:
+        case_id = item.get("case_id")
+        if case_id is None:
+            continue
+        case = cases_by_id[case_id]
+        rules = rule_engine.run_rules_from_context(
+            case.case_id,
+            RuleContext.from_case(case.to_dict()),
+        )
+        before_queries = baseline.build_queries_for_case(case, rules)
+        after_queries = rewritten.build_queries_for_case(case, rules)
+        before_result = baseline.retrieve_for_case(
+            case,
+            rules,
+            k=len(knowledge_chunks),
+            threshold=0.0,
+        )
+        after_result = rewritten.retrieve_for_case(
+            case,
+            rules,
+            k=len(knowledge_chunks),
+            threshold=0.0,
+        )
+        before_rank_by_id = {
+            match.chunk.chunk_id: rank
+            for rank, match in enumerate(before_result.retrieved_knowledge, 1)
+        }
+        after_rank_by_id = {
+            match.chunk.chunk_id: rank
+            for rank, match in enumerate(after_result.retrieved_knowledge, 1)
+        }
+        relevant_ranks = []
+        for chunk_id in item["relevant_chunk_ids"]:
+            before_rank = before_rank_by_id.get(chunk_id)
+            after_rank = after_rank_by_id.get(chunk_id)
+            change = (
+                None
+                if before_rank is None or after_rank is None
+                else after_rank - before_rank
+            )
+            if before_rank is None and after_rank is not None:
+                rank_change = "improved"
+            elif before_rank is not None and after_rank is None:
+                rank_change = "worsened"
+            elif before_rank is None:
+                rank_change = "unretrieved"
+            elif after_rank < before_rank:
+                rank_change = "improved"
+            elif after_rank > before_rank:
+                rank_change = "worsened"
+            else:
+                rank_change = "unchanged"
+            relevant_ranks.append(
+                {
+                    "chunk_id": chunk_id,
+                    "source": chunk_by_id[chunk_id].source_path,
+                    "before_rank": before_rank,
+                    "after_rank": after_rank,
+                    "rank_delta": change,
+                    "rank_change": rank_change,
+                }
+            )
+        comparisons.append(
+            {
+                "query_id": item["query_id"],
+                "case_id": case_id,
+                "before_queries": before_queries,
+                "after_queries": after_queries,
+                "before_top_5_chunk_ids": [
+                    match.chunk.chunk_id
+                    for match in before_result.retrieved_knowledge[:5]
+                ],
+                "after_top_5_chunk_ids": [
+                    match.chunk.chunk_id
+                    for match in after_result.retrieved_knowledge[:5]
+                ],
+                "relevant_chunk_ranks": relevant_ranks,
+            }
+        )
+    return comparisons
 
 
 def main() -> None:
@@ -275,11 +382,17 @@ def main() -> None:
         default="vector",
         help="Retrieval strategy to evaluate",
     )
+    parser.add_argument(
+        "--query-rewrite",
+        action="store_true",
+        help="Use focused case queries in diagnosis evaluation",
+    )
     args = parser.parse_args()
     report = run_dev_evaluation(
         Path(args.output),
         use_faiss=args.retriever == "faiss",
         search_mode=args.search_mode,
+        query_rewrite=args.query_rewrite,
     )
     print(json.dumps(report, indent=2))
 

@@ -77,6 +77,11 @@ def main():
         help="Choose vector, BM25, or hybrid retrieval (default: hybrid)",
     )
     parser.add_argument(
+        "--query-rewrite",
+        action="store_true",
+        help="Retrieve with focused evidence and rule-failure queries",
+    )
+    parser.add_argument(
         "--mock-embedder",
         action="store_true",
         help="Use deterministic lexical test embeddings instead of the real model",
@@ -131,7 +136,10 @@ def main():
         f"using {retriever.get_stats()['retriever_type']} "
         f"with {retriever.search_mode} search."
     )
-    rag_integration = RAGIntegration(retriever)
+    rag_integration = RAGIntegration(
+        retriever,
+        query_rewrite=args.query_rewrite,
+    )
 
     # Prepare shared components
     # LLM client selection
